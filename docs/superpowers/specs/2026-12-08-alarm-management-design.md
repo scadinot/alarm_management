@@ -267,7 +267,14 @@ relecture.*
 **Code sous contrainte** : se comporte comme un arrêt normal **localement**
 (sirène coupée, état `disarmed`, rien de visible au clavier ni dans le
 panneau), mais ouvre une **alerte silencieuse** de catégorie *contrainte*
-envoyée aux autres personnes de la cascade.
+envoyée aux autres personnes de la cascade. Cette alerte est **invisible
+partout où un agresseur pourrait regarder** : ni dans le panneau (alerte en
+cours, cascade, journal), ni dans les entités (« dernier événement »,
+« alerte en cours »), ni dans le journal d'activité de HA, ni au clavier. Elle
+est inscrite au journal de l'intégration avec un drapeau *masqué* et n'y
+apparaît qu'une fois close par une **autre** personne (acquittement par la
+touche 1, un SMS ou un bouton de notification). *Correction après relecture
+Copilot.*
 
 ### 5.5 Commandes
 
@@ -292,7 +299,11 @@ envoyée aux autres personnes de la cascade.
   télécommande** (possession = preuve, comme aujourd'hui avec SC et BC),
   désactivée par défaut.
 - **Panique** : déclenchement immédiat, sirène et alerte *panique*, quel que
-  soit l'état.
+  soit l'état. Elle a sa **propre durée de sirène** (réglage, défaut 3 min),
+  indépendante des modes ; à la fin, la centrale revient à **l'état d'avant la
+  panique** : arrêtée si elle l'était (jamais de mise en marche par une
+  panique), dans le même mode armé sinon. Un code valide coupe la sirène et
+  la remet à l'arrêt à tout moment. *Correction après relecture Copilot.*
 - **Mise en marche automatique** :
   - *départ de tous* : quand toutes les `person.*` liées passent `not_home`,
     notification « Mettre en marche ? » avec bouton ; en option, mise en marche
@@ -369,8 +380,13 @@ d'envoi → alerte *chaîne* et **secours** par un service `notify` choisi
 
 **Surveillance de la chaîne** :
 
-- ligne SIP : capteur d'enregistrement de ha-sip-ng si disponible, sinon état
-  de l'app (`hassio`) ; défaut plus de 5 min → alerte *chaîne* ;
+- ligne SIP : deux contrôles séparés, **l'app ha-sip-ng démarrée** (`hassio`)
+  **et la ligne enregistrée** (capteur exposé par ha-sip-ng ; le constructeur
+  vérifie lequel donne l'état d'enregistrement). Défaut de l'un ou l'autre
+  plus de 5 min → alerte *chaîne*. Une app démarrée ne prouve pas la ligne :
+  si l'enregistrement ne peut pas être lu de façon fiable, la chaîne est
+  déclarée **« supervision indisponible »**, jamais « opérationnelle ».
+  *Correction après relecture Copilot.*
 - crédit SMS : lu toutes les heures, seuil bas (défaut 20) → *maintenance* ;
 - réponses SMS : `GET /sms/{service}/incoming` **toutes les 60 s** tant qu'une
   alerte est ouverte ou qu'un SMS avec réponse possible a moins de 48 h.
@@ -423,7 +439,8 @@ pour les noms affichés) :
 - `alarm_control_panel` « Alarme » (attributs : capteurs ouverts, exclus,
   changé par, délai, dernier déclenchement) ;
 - `binary_sensor` « prête à la mise en marche » par mode activé ;
-- `binary_sensor` « chaîne d'alerte opérationnelle » ;
+- `binary_sensor` « chaîne d'alerte opérationnelle » (indisponible quand
+  l'enregistrement SIP ne peut pas être lu, § 5.7) ;
 - `sensor` crédit SMS restant, dernier événement, alerte en cours ;
 - `button` essai de sirène, essai de la chaîne d'alerte.
 
@@ -457,8 +474,15 @@ déclenchement, alerte ouverte / acquittée / close, code faux.
 cascade, compteur d'essais de code, journal (90 jours, ou 5 000 entrées).
 Au redémarrage : un mode armé est restauré ; `arming` reprend à zéro son délai ;
 `pending` et `triggered` sont restaurés en `triggered` et la cascade reprend où
-elle en était ; un capteur passé de `unknown` à ouvert au démarrage ne déclenche
-pas (rebond de démarrage). *Choix du concepteur.*
+elle en était. Après le démarrage, une **stabilisation bornée** (fin du
+démarrage de HA + 30 s, au plus 2 min) laisse les entités publier leur état ;
+pendant ce temps, aucun passage `unknown` → ouvert ne déclenche. À la fin,
+l'intégration **réévalue tous les capteurs** selon leurs règles normales : un
+capteur surveillé dans le mode armé, non exclu et ouvert déclenche (avec son
+délai d'entrée s'il en a un) ; un capteur toujours actif (fumée, fuite) actif
+ouvre son alerte ; un capteur encore `unknown` ou `unavailable` relève de la
+supervision. Une porte forcée pendant l'arrêt de HA n'est donc pas ignorée.
+*Choix du concepteur, corrigé après relecture Copilot.*
 
 ### 5.12 Configuration
 
