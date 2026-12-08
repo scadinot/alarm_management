@@ -107,6 +107,27 @@ async def test_action_skip_delay(hass, freezer):
     assert etat_panneau(hass, entree) == "armed_away"
 
 
+async def test_action_skip_delay_refusee_porte_ouverte(hass, freezer):
+    """Ruling 32 : fin du délai refusée tant que la porte est ouverte (le délai
+    continue, aucune attente ni sirène)."""
+    hass.states.async_set(PORTE, "on")
+    entree = await installer(hass, capteur("porte", PORTE))
+    await stabiliser(hass, freezer)
+    await action(hass, "arm", mode="away")
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "skip_delay")
+    assert erreur.value.translation_key == "refus_capteurs_ouverts"
+    assert erreur.value.translation_placeholders == {"capteurs": "Porte"}
+    assert etat_panneau(hass, entree) == "arming"
+    assert any(
+        "délai de sortie" in e.message and "Porte" in e.message
+        for e in entree.runtime_data.journal.lire()
+    )
+    hass.states.async_set(PORTE, "off")
+    await avancer(hass, freezer, 6)  # la fermeture termine la marche
+    assert etat_panneau(hass, entree) == "armed_away"
+
+
 async def test_action_disarm_code(hass, freezer, caplog):
     entree = await installer(
         hass,

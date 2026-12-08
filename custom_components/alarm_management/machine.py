@@ -459,14 +459,15 @@ class Machine:
 
         ``forcer`` exclut jusqu'à l'arrêt les capteurs ouverts qui auraient
         empêché la marche ; un capteur ouvert à « exclusion automatique » pour
-        ce mode est exclu dans tous les cas.
+        ce mode est exclu dans tous les cas. Sans délai de sortie effectif, une
+        porte ouverte bloque la marche (``pret``).
         """
         reglage = self.reglages.modes.get(mode)
         if reglage is None or not reglage.actif:
             return [self._refus(mode, "mode_inactif", [])]
         if self.etat is not Etat.ARRETEE:
             return [self._refus(mode, "etat_incompatible", [])]
-        bloquants = self.pret(mode)
+        bloquants = self.pret(mode, sans_delai=sans_delai)
         if bloquants and not forcer:
             return [self._refus(mode, "capteurs_ouverts", bloquants)]
 
@@ -485,19 +486,23 @@ class Machine:
         self.echeance = maintenant + delai
         return [Evenement(EV_ARMING, {"mode": mode.value, "delai": delai, "par": par})]
 
-    def pret(self, mode: Mode) -> list[str]:
+    def pret(self, mode: Mode, *, sans_delai: bool = False) -> list[str]:
         """Capteurs ouverts qui empêcheraient la marche dans ``mode`` (vide = prête).
 
-        Un capteur exclu à la main n'empêche pas la marche.
+        Un capteur exclu à la main n'empêche pas la marche. Un capteur « délai
+        de sortie » ou « marche à la fermeture » ouvert ne l'empêche que s'il
+        n'y a pas de délai de sortie (mode à 0 s ou ``sans_delai``) : la marche
+        serait aussitôt acquise, porte ouverte, et l'attente suivrait.
         """
+        reglage = self.reglages.modes.get(mode)
+        immediat = sans_delai or reglage is None or reglage.delai_sortie <= 0
         return sorted(
             c.ident
             for c in self._surveilles(mode)
             if self._ouvert(c.ident)
             and c.ident not in self.exclus
-            and not c.delai_sortie
+            and (immediat or not (c.delai_sortie or c.marche_fermeture))
             and not c.ouvert_permis
-            and not c.marche_fermeture
             and mode not in c.exclusion_auto
         )
 
@@ -835,10 +840,18 @@ class Machine:
     # ------------------------------------------------------------------ temps
 
     def passer_delai(self, maintenant: float) -> list[Effet]:
-        """Court-circuite le délai de sortie en cours (service ``skip_delay``)."""
-        if self.etat is Etat.MISE_EN_MARCHE:
-            return self._finir_marche(maintenant)
-        return []
+        """Court-circuite le délai de sortie en cours (service ``skip_delay``).
+
+        Refusé (aucun effet, le délai continue) tant qu'un capteur bloquerait
+        une marche sans délai (``pret(mode, sans_delai=True)``) : la fin de la
+        marche ne se fait jamais sur une porte encore ouverte.
+        """
+        if self.etat is not Etat.MISE_EN_MARCHE:
+            return []
+        assert self.mode is not None
+        if self.pret(self.mode, sans_delai=True):
+            return []
+        return self._finir_marche(maintenant)
 
     def tic(self, maintenant: float) -> list[Effet]:
         """Traite toutes les échéances atteintes."""

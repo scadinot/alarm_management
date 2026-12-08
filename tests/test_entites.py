@@ -137,6 +137,22 @@ async def test_prete_suit_les_capteurs(hass, freezer):
     assert hass.states.get(prete).state == "on"
 
 
+async def test_prete_nuit_porte_ouverte_refusee_sans_delai(hass, freezer):
+    """Ruling 32 : Nuit (sortie 0 s) refusée avec la porte ouverte ; Absent acceptée."""
+    hass.states.async_set(PORTE, "on")
+    entree = await installer(hass, capteur("porte", PORTE))  # défauts : marche à la fermeture
+    await stabiliser(hass, freezer)
+    assert hass.states.get(entite(hass, entree, "binary_sensor", "prete_armed_night")).state == "off"
+    assert hass.states.get(entite(hass, entree, "binary_sensor", "prete_armed_away")).state == "on"
+    panneau = entite(hass, entree, "alarm_control_panel", "alarme")
+    with pytest.raises(ServiceValidationError) as erreur:
+        await appeler(hass, "alarm_control_panel", "alarm_arm_night", entity_id=panneau)
+    assert erreur.value.translation_key == "refus_capteurs_ouverts"
+    assert hass.states.get(panneau).state == "disarmed"
+    await appeler(hass, "alarm_control_panel", "alarm_arm_away", entity_id=panneau)
+    assert hass.states.get(panneau).state == "arming"
+
+
 async def test_prete_absente_si_mode_inactif(hass, freezer):
     from custom_components.alarm_management.const import OPTIONS_PAR_DEFAUT
     import copy

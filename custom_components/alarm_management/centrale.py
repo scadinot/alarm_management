@@ -407,8 +407,24 @@ class Centrale:
     async def async_panique(self, *, par: str) -> None:
         await self._executer(lambda t: self._machine.panique(t, par=par))
 
-    async def async_passer_delai(self) -> None:
-        await self._executer(self._machine.passer_delai)
+    async def async_passer_delai(self) -> bool:
+        """Fin du délai de sortie ; refusée (le délai continue) tant qu'un capteur
+        bloquerait une marche sans délai, porte ouverte par exemple."""
+        async with self._section():
+            self.dernier_refus = None
+            if self._arretee:
+                return False
+            m = self._machine
+            if m.etat is Etat.MISE_EN_MARCHE and m.mode is not None:
+                if bloquants := m.pret(m.mode, sans_delai=True):
+                    self._refuser("capteurs_ouverts", bloquants)
+                    noms = ", ".join(self._nom(i) for i in bloquants)
+                    self._journaliser(
+                        J_MODE, f"Fin du délai de sortie refusée, ouverts : {noms}"
+                    )
+                    return False
+            self._appliquer(m.passer_delai(self._maintenant()))
+            return True
 
     async def async_exclure(self, ident: str, exclure: bool) -> None:
         """Exclusion manuelle d'un capteur (gardée jusqu'à l'arrêt), ou réintégration."""

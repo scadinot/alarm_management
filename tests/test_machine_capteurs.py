@@ -182,12 +182,13 @@ def test_capteur_immediat_pendant_mise_en_marche_declenche():
 
 
 def test_fin_de_marche_capteur_ouvert_avec_delai_entree_passe_en_attente():
-    for finir in (lambda m: m.tic(60.0), lambda m: m.passer_delai(20.0)):
-        m = machine(capteur("pir", TypeCapteur.MOUVEMENT))
-        m.armer(Mode.ABSENT, 0.0)
-        m.capteur("pir", O, 10.0)  # délai de sortie : ignoré pendant arming
-        eff = finir(m)
-        assert noms(eff) == ["armed", "pending"] and m.etat is Etat.EN_ATTENTE
+    m = machine(capteur("pir", TypeCapteur.MOUVEMENT))
+    m.armer(Mode.ABSENT, 0.0)
+    m.capteur("pir", O, 10.0)  # délai de sortie : ignoré pendant arming
+    # Ruling 32 : fin du délai refusée tant que le capteur est actif.
+    assert m.passer_delai(20.0) == [] and m.etat is Etat.MISE_EN_MARCHE
+    eff = m.tic(60.0)
+    assert noms(eff) == ["armed", "pending"] and m.etat is Etat.EN_ATTENTE
     # Capteur immédiat ouvert à la fin de la marche (cas d'un retour à l'état connu).
     m = machine(capteur("baie", TypeCapteur.FENETRE, delai_sortie=True))
     m.armer(Mode.ABSENT, 0.0)
@@ -203,6 +204,57 @@ def test_fin_de_marche_capteur_ouvert_exclusion_auto_exclu():
     eff = m.tic(60.0)
     assert m.etat is Etat.ABSENT and noms(eff) == ["armed"]
     assert evenement(eff, "armed").donnees["exclus"] == ["pir"]
+
+
+def test_sans_delai_de_sortie_porte_ouverte_refusee():
+    """Ruling 32 : sans délai de sortie effectif (mode à 0 s ou ``sans_delai``),
+    un capteur « marche à la fermeture » ou « délai de sortie » ouvert bloque."""
+    m = machine(
+        capteur("entree", TypeCapteur.PORTE),  # Nuit : 0 s par défaut
+        capteur("pir", TypeCapteur.MOUVEMENT, modes=frozenset(Mode)),
+    )
+    m.capteur("entree", O, 0.0)
+    assert m.pret(Mode.NUIT) == ["entree"]
+    eff = m.armer(Mode.NUIT, 1.0)
+    assert m.etat is Etat.ARRETEE
+    assert eff == [
+        Evenement(
+            "failed_to_arm",
+            {"mode": "armed_night", "raison": "capteurs_ouverts", "capteurs": ["entree"]},
+        )
+    ]
+    # Absent (60 s) : inchangé, la fermeture terminera la marche.
+    assert m.pret(Mode.ABSENT) == []
+    # Absent sans délai : même règle que Nuit.
+    assert m.pret(Mode.ABSENT, sans_delai=True) == ["entree"]
+    assert noms(m.armer(Mode.ABSENT, 2.0, sans_delai=True)) == ["failed_to_arm"]
+    assert m.etat is Etat.ARRETEE
+    # Délai de sortie : même règle.
+    m.capteur("entree", F, 3.0)
+    m.capteur("pir", O, 3.0)
+    assert m.pret(Mode.NUIT) == ["pir"] and m.pret(Mode.ABSENT) == []
+    # Forcer : exclu comme les autres, armé sans attente ni sirène.
+    m.capteur("entree", O, 4.0)
+    eff = m.armer(Mode.NUIT, 5.0, forcer=True)
+    assert m.etat is Etat.NUIT and noms(eff) == ["armed"]
+    assert m.exclus == {"entree", "pir"}
+    assert m.tic(100.0) == [] and m.etat is Etat.NUIT
+
+
+def test_passer_delai_refuse_avec_porte_ouverte():
+    """Fin du délai demandée, porte encore ouverte : refusée, le délai continue."""
+    m = machine(capteur("entree", TypeCapteur.PORTE))
+    m.capteur("entree", O, 0.0)
+    m.armer(Mode.ABSENT, 1.0)  # échéance 61
+    assert m.passer_delai(5.0) == [] and m.etat is Etat.MISE_EN_MARCHE
+    assert m.prochaine_echeance() == 61.0
+    m.capteur("entree", F, 10.0)  # la fermeture termine la marche
+    assert noms(m.tic(15.0)) == ["armed"] and m.etat is Etat.ABSENT
+    # Porte fermée : la fin du délai est acceptée.
+    m = machine(capteur("entree", TypeCapteur.PORTE))
+    m.capteur("entree", F, 0.0)
+    m.armer(Mode.ABSENT, 1.0)
+    assert noms(m.passer_delai(5.0)) == ["armed"] and m.etat is Etat.ABSENT
 
 
 def test_porte_ouverte_marche_a_la_fermeture_permise():
@@ -485,8 +537,11 @@ def test_pret():
         m.capteur(ident, O, 0.0)
     # pir : délai de sortie ; velux : ouvert permis ; entree : marche à la fermeture
     assert m.pret(Mode.ABSENT) == ["baie"]
-    assert m.pret(Mode.NUIT) == ["baie"]
+    # Nuit (sortie 0 s) : la porte « marche à la fermeture » bloque (Ruling 32).
+    assert m.pret(Mode.NUIT) == ["baie", "entree"]
     m.capteur("baie", F, 1.0)
+    assert m.pret(Mode.NUIT) == ["entree"]
+    m.capteur("entree", F, 2.0)
     assert m.pret(Mode.NUIT) == []
 
 

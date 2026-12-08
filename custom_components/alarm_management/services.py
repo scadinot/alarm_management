@@ -92,7 +92,9 @@ def enregistrer_actions(hass: HomeAssistant) -> None:
             lever_refus(centrale)
 
     async def passer_delai(appel: ServiceCall) -> None:
-        await _centrale(hass).async_passer_delai()
+        centrale = _centrale(hass)
+        if not await centrale.async_passer_delai():
+            lever_refus(centrale)
 
     async def essai_sirene(appel: ServiceCall) -> None:
         if not await _centrale(hass).async_essai_sirene():
