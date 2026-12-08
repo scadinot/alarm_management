@@ -30,8 +30,13 @@ def personne(ident="p1", code="1111", contrainte=None, **kw) -> Personne:
 
 def test_hachage_ne_contient_pas_le_code():
     e = hacher("4821")
-    assert "4821" not in e and verifier("4821", e) and not verifier("4822", e)
-    assert e.startswith("scrypt$16384$8$1$")
+    # Le code n'est aucun des champs ; sel et empreinte sont de l'hexadécimal
+    # (qui peut contenir « 4821 » par hasard : pas de recherche de sous-chaîne).
+    champs = e.split("$")
+    assert champs[:4] == ["scrypt", "16384", "8", "1"] and len(champs) == 6
+    assert "4821" not in champs
+    assert all(int(c, 16) >= 0 for c in champs[4:])
+    assert verifier("4821", e) and not verifier("4822", e)
     assert hacher("4821") != e  # sel aléatoire
 
 
