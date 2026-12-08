@@ -14,6 +14,8 @@
   notification suivante de la centrale. En rodage,
   le déclenchement n'est pas renvoyé (``alarm_trigger`` ferait sonner le
   clavier) ; les autres états le sont.
+  Les renvois vers un même clavier passent l'un après l'autre (dans leur
+  tâche) ; un renvoi devenu périmé avant son tour n'est pas envoyé.
   ZHA traitant aussi chaque trame du clavier, toute trame qui n'est pas un
   écho est suivie d'un renvoi de l'état courant, refus compris.
 - **Télécommande** : bouton d'une entité ``event`` (nouvel horodatage) ou
@@ -104,9 +106,9 @@ MESSAGE_RODAGE_COUPE = "commande de l'ancienne centrale ignorée, rodage coupé"
 
 
 class _Renvoi:
-    """Renvoi d'un état à un clavier, gardé tant qu'il court puis s'il a réussi.
-    Son identité sert de jeton : seul le renvoi le plus récent d'un clavier
-    peut, en échec, effacer la mémoire."""
+    """Renvoi d'un état à un clavier, gardé tant qu'il attend ou court, puis
+    s'il a réussi. Son identité sert de jeton : seul le renvoi le plus récent
+    d'un clavier est envoyé et peut, en échec, effacer la mémoire."""
 
     __slots__ = ("etat",)
 
@@ -140,8 +142,11 @@ class Commandes:
         self._desabonnements: list[CALLBACK_TYPE] = []
         self._debut = 0.0
         self._horodatages: dict[str, str] = {}  # dernier horodatage des entités event
-        # Dernier renvoi par clavier (en cours ou confirmé) ; absent : rien de sûr.
+        # Dernier renvoi demandé par clavier (en attente, en cours ou réussi) ;
+        # absent : rien de sûr.
         self._envoye: dict[str, _Renvoi] = {}
+        # Un verrou par clavier : ses renvois passent l'un après l'autre.
+        self._verrous: dict[str, asyncio.Lock] = {}
         # Échos attendus par clavier : [clé, fin] ; fin None tant que l'appel court.
         self._echos: dict[str, list[list[Any]]] = {}
 
@@ -374,15 +379,32 @@ class Commandes:
                 continue
             renvoi = _Renvoi(etat)
             self._envoye[ieee] = renvoi
-            echo: list[Any] = [cle, None]  # attendu tant que l'appel court
-            self._echos.setdefault(ieee, []).append(echo)
             self._entry.async_create_task(
                 self._hass,
-                self._async_renvoyer(ieee, clavier, service, echo, renvoi),
+                self._async_renvoyer(ieee, clavier, service, cle, renvoi),
                 f"{DOMAIN} retour clavier",
             )
 
     async def _async_renvoyer(
+        self,
+        ieee: str,
+        clavier: ConfigSubentry,
+        service: str,
+        cle: str,
+        renvoi: _Renvoi,
+    ) -> None:
+        """Renvoi dans sa tâche, après ceux déjà lancés vers ce clavier (la
+        centrale n'attend jamais). Un renvoi devenu périmé pendant l'attente
+        (un autre a été demandé depuis) n'est pas envoyé."""
+        verrou = self._verrous.setdefault(ieee, asyncio.Lock())
+        async with verrou:
+            if self._envoye.get(ieee) is not renvoi:
+                return  # périmé : seul le dernier état demandé compte
+            echo: list[Any] = [cle, None]  # attendu tant que l'appel court
+            self._echos.setdefault(ieee, []).append(echo)
+            await self._async_appeler(ieee, clavier, service, echo, renvoi)
+
+    async def _async_appeler(
         self,
         ieee: str,
         clavier: ConfigSubentry,

@@ -757,6 +757,69 @@ async def test_clavier_entite_zha_tombee_pendant_le_renvoi_retente(hass, freezer
     assert retour.nombre("alarm_disarm") == 1
 
 
+def services_lents(hass: HomeAssistant, relache: asyncio.Event) -> list[str]:
+    """Services du panneau ZHA : alarm_arm_night attend ``relache`` ; chaque
+    appel est noté à sa fin (ordre dans lequel le clavier les applique)."""
+    finis: list[str] = []
+    for service in SERVICES_RETOUR:
+
+        async def noter(call, nom=service):
+            if nom == "alarm_arm_night":
+                await relache.wait()
+            finis.append(nom)
+
+        hass.services.async_register("alarm_control_panel", service, noter)
+    return finis
+
+
+async def test_clavier_renvois_serialises_le_plus_recent_gagne(hass, freezer):
+    """Copilot 4845385368 : un alarm_arm_night lent suivi d'un alarm_disarm : les
+    renvois d'un même clavier passent l'un après l'autre ; le clavier finit
+    sur l'arrêt, qui est bien envoyé."""
+    relache = asyncio.Event()
+    finis = services_lents(hass, relache)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    centrale = entree.runtime_data
+    assert finis == ["alarm_disarm"]  # démarrage
+    try:
+        assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+        for _ in range(5):
+            await asyncio.sleep(0)  # alarm_arm_night en cours
+        assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert finis == ["alarm_disarm"]  # l'arrêt attend la fin du renvoi Nuit
+    finally:
+        relache.set()
+        await hass.async_block_till_done()
+    assert finis == ["alarm_disarm", "alarm_arm_night", "alarm_disarm"]
+
+
+async def test_clavier_renvoi_perime_ecarte(hass, freezer):
+    """Un renvoi en attente dont l'état n'est plus le dernier demandé n'est pas
+    envoyé : seul le plus récent part."""
+    relache = asyncio.Event()
+    finis = services_lents(hass, relache)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    centrale = entree.runtime_data
+    try:
+        assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+        for _ in range(5):
+            await asyncio.sleep(0)  # alarm_arm_night en cours
+        assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+        assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    finally:
+        relache.set()
+        await hass.async_block_till_done()
+    # L'arrêt intermédiaire, périmé, n'est pas envoyé ; la Nuit finale l'est.
+    assert finis == ["alarm_disarm", "alarm_arm_night", "alarm_arm_night"]
+    assert centrale.machine.etat is Etat.NUIT
+
+
 async def test_clavier_renvoi_ancien_en_echec_garde_le_plus_recent(hass, freezer):
     """Un renvoi plus ancien qui échoue après un renvoi plus récent n'efface
     pas la mémoire de ce dernier."""
@@ -780,11 +843,12 @@ async def test_clavier_renvoi_ancien_en_echec_garde_le_plus_recent(hass, freezer
         for _ in range(5):
             await asyncio.sleep(0)  # renvoi Nuit en cours
         assert await centrale.async_desarmer(code=CODE_A, source="panneau")
-        await asyncio.sleep(0)
-        assert retour.nombre("alarm_disarm") == 2  # renvoi plus récent, confirmé
     finally:
         relache.set()
         await hass.async_block_till_done()
+    # Le renvoi Nuit échoue après la demande d'arrêt : l'arrêt, plus récent,
+    # passe ensuite (renvois sérialisés) et reste mémorisé.
+    assert retour.nombre("alarm_disarm") == 2
     await centrale.async_exclure("inconnu", True)  # notification, même état
     await hass.async_block_till_done()
     assert retour.nombre("alarm_disarm") == 2
