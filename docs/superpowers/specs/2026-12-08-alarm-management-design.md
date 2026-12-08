@@ -1,7 +1,7 @@
 # Alarm Management — conception
 
-*Date : 08/12/2026. Statut : relue par un constructeur ; questions ouvertes
-tranchées par l'utilisateur le 08/12/2026 ; en attente de sa validation.*
+*Date : 08/12/2026. Statut : relue par un constructeur et par Copilot ;
+**validée par l'utilisateur le 08/12/2026**.*
 
 ## 1. Objectif et raison d'être
 
