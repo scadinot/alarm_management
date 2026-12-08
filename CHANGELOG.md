@@ -38,3 +38,13 @@ Première version : **lot 1, la centrale**. Home Assistant devient la centrale d
 - **Entités** : `alarm_control_panel`, capteurs « Prête » par mode actif, « Dernier événement », bouton « Essai de sirène ».
 - **Actions** `arm`, `disarm`, `skip_delay`, `test_siren` ; **événements** `alarm_management_*` pour les changements d'état, les capteurs, les piles et les codes faux.
 - Configuration par l'interface : entrée unique, options en sections, sous-entrées personne, capteur, télécommande et clavier. Traductions françaises et anglaises.
+
+### Corrections après relecture
+
+- **Droits** : armer et désarmer au panneau, ainsi que les actions `arm`, `disarm`, `skip_delay` et `test_siren` appelées par un utilisateur, demandent le droit de contrôle sur le panneau d'alarme (un administrateur l'a toujours ; une automatisation passe).
+- **Sirène** : un essai est coupé au déchargement même pendant un `turn_on` lent ; l'arrêt programmé est une tâche suivie, annulée au déchargement.
+- **État illisible** : une lecture en échec ou un contenu invalide n'est plus pris pour un premier démarrage (centrale à l'arrêt, notification) ; une ligne de pile malformée est ignorée.
+- **Renvoi au clavier** : un renvoi en échec n'est plus tenu pour reçu et le même état est renvoyé ensuite.
+- **Durée des codes** : code normal, code sous contrainte et code faux font le même nombre de calculs.
+- **Textes** : aides du rodage et du code sous contrainte sans promesse d'alerte en 0.1.0 ; refus de `skip_delay` avec son propre message ; échec de publication tracé avec sa pile (jamais pour la contrainte).
+- **CI** : `pytest` lancé directement trouve l'intégration.
