@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 
 import pytest
+from homeassistant.auth.const import GROUP_ID_USER
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import ServiceValidationError, Unauthorized, UnknownUser
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.alarm_management.const import DOMAIN
@@ -45,6 +47,69 @@ def etat_panneau(hass, entree) -> str:
 async def action(hass, service: str, **donnees) -> None:
     await hass.services.async_call(DOMAIN, service, donnees, blocking=True)
     await hass.async_block_till_done()
+
+
+async def utilisateur(hass, groupe: str):
+    from pytest_homeassistant_custom_component.common import MockUser
+
+    return MockUser(groups=[await hass.auth.async_get_group(groupe)]).add_to_hass(hass)
+
+
+async def appel_par(hass, user_id: str | None, service: str, **donnees) -> None:
+    await hass.services.async_call(
+        DOMAIN, service, donnees, blocking=True, context=Context(user_id=user_id)
+    )
+    await hass.async_block_till_done()
+
+
+async def test_actions_refusees_en_lecture_seule(hass, freezer, hass_read_only_user):
+    """Réserve 3 : un utilisateur sans droit de contrôle sur le panneau ne peut
+    lancer aucune action, même ``arm`` avec ``force``."""
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    lecteur = hass_read_only_user.id
+    for donnees in ({"mode": "night"}, {"mode": "night", "force": True}):
+        with pytest.raises(Unauthorized) as erreur:
+            await appel_par(hass, lecteur, "arm", **donnees)
+        assert erreur.value.permission == POLICY_CONTROL
+    assert etat_panneau(hass, entree) == "disarmed"
+    for service, donnees in (
+        ("disarm", {"code": CODE_A}),
+        ("skip_delay", {}),
+        ("test_siren", {}),
+    ):
+        with pytest.raises(Unauthorized):
+            await appel_par(hass, lecteur, service, **donnees)
+    assert entree.runtime_data.journal.lire(types={"code", "sirene"}) == []
+
+
+async def test_actions_acceptees_pour_un_utilisateur(hass, freezer):
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    normal = await utilisateur(hass, GROUP_ID_USER)
+    assert not normal.is_admin
+    await appel_par(hass, normal.id, "arm", mode="away")
+    assert etat_panneau(hass, entree) == "arming"
+    await appel_par(hass, normal.id, "skip_delay")
+    assert etat_panneau(hass, entree) == "armed_away"
+    await appel_par(hass, normal.id, "disarm", code=CODE_A)
+    assert etat_panneau(hass, entree) == "disarmed"
+    await appel_par(hass, normal.id, "test_siren")
+
+
+async def test_actions_sans_utilisateur_acceptees(hass, freezer):
+    """Automatisations, scripts, système : pas d'utilisateur, pas de contrôle."""
+    entree = await installer(hass)
+    await stabiliser(hass, freezer)
+    await appel_par(hass, None, "arm", mode="night")
+    assert etat_panneau(hass, entree) == "armed_night"
+
+
+async def test_action_utilisateur_inconnu(hass, freezer):
+    await installer(hass)
+    await stabiliser(hass, freezer)
+    with pytest.raises(UnknownUser):
+        await appel_par(hass, "utilisateur-inexistant", "arm", mode="night")
 
 
 async def test_actions_declarees_une_seule_fois(hass):

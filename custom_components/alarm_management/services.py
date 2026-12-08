@@ -1,18 +1,23 @@
 """Actions ``alarm_management.*`` et refus levés vers l'utilisateur.
 
 Aucun message d'erreur ne contient de code : seule la raison du refus est traduite.
+Un appel fait par un utilisateur demande le droit de contrôle sur le panneau
+d'alarme (un administrateur l'a toujours) ; un appel sans utilisateur
+(automatisation, script, système) passe.
 """
 from __future__ import annotations
 
 from typing import NoReturn
 
 import voluptuous as vol
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError, Unauthorized, UnknownUser
 from homeassistant.helpers import config_validation as cv
 
 from .centrale import Centrale
 from .const import DOMAIN
+from .droits import peut_commander
 from .machine import Mode
 
 SOURCE_SERVICE = "service"
@@ -65,9 +70,16 @@ def lever_essai_refuse() -> NoReturn:
     raise ServiceValidationError(translation_domain=DOMAIN, translation_key="essai_refuse")
 
 
-def _centrale(hass: HomeAssistant) -> Centrale:
-    """Centrale de l'entrée unique, chargée au moment de l'appel."""
+async def _centrale(hass: HomeAssistant, appel: ServiceCall) -> Centrale:
+    """Centrale de l'entrée unique, chargée au moment de l'appel, après le
+    contrôle du droit de l'utilisateur appelant (s'il y en a un)."""
     for entree in hass.config_entries.async_loaded_entries(DOMAIN):
+        if (user_id := appel.context.user_id) is not None:
+            utilisateur = await hass.auth.async_get_user(user_id)
+            if utilisateur is None:
+                raise UnknownUser(context=appel.context, permission=POLICY_CONTROL)
+            if not peut_commander(hass, utilisateur, entree.entry_id):
+                raise Unauthorized(context=appel.context, permission=POLICY_CONTROL)
         return entree.runtime_data
     raise ServiceValidationError(translation_domain=DOMAIN, translation_key="pas_de_centrale")
 
@@ -76,7 +88,7 @@ def enregistrer_actions(hass: HomeAssistant) -> None:
     """Déclare les actions, une fois par instance (appelé depuis ``async_setup``)."""
 
     async def armer(appel: ServiceCall) -> None:
-        centrale = _centrale(hass)
+        centrale = await _centrale(hass, appel)
         ok = await centrale.async_armer(
             MODES_ACTION[appel.data["mode"]],
             code=appel.data.get("code"),
@@ -88,17 +100,17 @@ def enregistrer_actions(hass: HomeAssistant) -> None:
             lever_refus(centrale)
 
     async def desarmer(appel: ServiceCall) -> None:
-        centrale = _centrale(hass)
+        centrale = await _centrale(hass, appel)
         if not await centrale.async_desarmer(code=appel.data["code"], source=SOURCE_SERVICE):
             lever_refus(centrale)
 
     async def passer_delai(appel: ServiceCall) -> None:
-        centrale = _centrale(hass)
+        centrale = await _centrale(hass, appel)
         if not await centrale.async_passer_delai():
             lever_refus(centrale)
 
     async def essai_sirene(appel: ServiceCall) -> None:
-        if not await _centrale(hass).async_essai_sirene():
+        if not await (await _centrale(hass, appel)).async_essai_sirene():
             lever_essai_refuse()
 
     hass.services.async_register(DOMAIN, "arm", armer, schema=SCHEMA_ARM)

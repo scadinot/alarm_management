@@ -12,14 +12,13 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
 
 from .centrale import Centrale
 from .const import CONF_ACTIF, CONF_MODES, DOMAIN
+from .droits import peut_commander
 from .machine import Mode
 from .stockage import Entree
 
@@ -83,26 +82,6 @@ def _ligne(entree: Entree) -> dict[str, Any]:
         "par": entree.par,
         "capteur": entree.capteur,
     }
-
-
-def _peut_commander(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, entree: ConfigEntry
-) -> bool:
-    """Droit de contrôle de l'utilisateur sur le panneau d'alarme de l'entrée.
-
-    Un administrateur passe toujours ; sinon il faut ``POLICY_CONTROL`` sur
-    l'entité ``alarm_control_panel`` de l'intégration (refus si elle est
-    introuvable). Le code, quand il est demandé, ne fait que compléter ce droit.
-    """
-    utilisateur = connection.user
-    if utilisateur.is_admin:
-        return True
-    entite = er.async_get(hass).async_get_entity_id(
-        "alarm_control_panel", DOMAIN, f"{entree.entry_id}_alarme"
-    )
-    return entite is not None and utilisateur.permissions.check_entity(
-        entite, POLICY_CONTROL
-    )
 
 
 def _erreur(connection: websocket_api.ActiveConnection, ident: int, raison: str) -> None:
@@ -227,7 +206,7 @@ async def ws_armer(
     if (entree := _entree(hass)) is None:
         _erreur(connection, msg["id"], PAS_DE_CENTRALE)
         return
-    if not _peut_commander(hass, connection, entree):
+    if not peut_commander(hass, connection.user, entree.entry_id):
         _erreur(connection, msg["id"], NON_AUTORISE)
         return
     centrale = entree.runtime_data
@@ -253,7 +232,7 @@ async def ws_desarmer(
     if (entree := _entree(hass)) is None:
         _erreur(connection, msg["id"], PAS_DE_CENTRALE)
         return
-    if not _peut_commander(hass, connection, entree):
+    if not peut_commander(hass, connection.user, entree.entry_id):
         _erreur(connection, msg["id"], NON_AUTORISE)
         return
     centrale = entree.runtime_data
