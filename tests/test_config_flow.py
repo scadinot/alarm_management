@@ -645,7 +645,119 @@ async def test_telecommande_ancienne_centrale_par_defaut_faux(hass, entree):
         },
         "arret_autorise": False,
         "ancienne_centrale": False,
+        "entite_pile": None,
     }
+
+
+def _telecommande_avec_pile(hass, *, ieee=None):
+    """Télécommande avec un événement et une pile (ou une connexion Zigbee)."""
+    origine = MockConfigEntry(domain="zha")
+    origine.add_to_hass(hass)
+    appareil = dr.async_get(hass).async_get_or_create(
+        config_entry_id=origine.entry_id,
+        identifiers={("zha", "00:11:22:33:44:55:66:88")},
+        connections={(dr.CONNECTION_ZIGBEE, ieee)} if ieee else None,
+        name="Télécommande",
+    )
+    registre = er.async_get(hass)
+    registre.async_get_or_create(
+        "event", "zha", "tc-event", device_id=appareil.id,
+        suggested_object_id="porte_cles",
+    )
+    return registre.async_get_or_create(
+        "sensor", "zha", "tc-pile", device_id=appareil.id,
+        original_device_class="battery", suggested_object_id="telecommande_batterie",
+    ).entity_id
+
+
+async def test_telecommande_pile_proposee_a_la_creation(hass, entree):
+    entree.add_to_hass(hass)
+    pile = _telecommande_avec_pile(hass)
+    await _sous_entree(
+        hass, entree, "telecommande",
+        {"nom": "Porte-clés", "source": "event", "entite_event": "event.porte_cles", "actions": {}},
+    )
+    (t,) = _sous_entrees(entree, "telecommande")
+    assert t.data["entite_pile"] == pile
+
+
+async def test_telecommande_zha_pile_proposee_par_ieee(hass, entree):
+    entree.add_to_hass(hass)
+    pile = _telecommande_avec_pile(hass, ieee="00:15:8d:00:01:a2:b3:c4")
+    await _sous_entree(
+        hass, entree, "telecommande",
+        {"nom": "T", "source": "zha", "ieee": "00158D0001A2B3C4", "actions": {}},
+    )
+    (t,) = _sous_entrees(entree, "telecommande")
+    assert t.data["entite_pile"] == pile
+
+
+async def test_telecommande_pile_choisie_gardee(hass, entree):
+    entree.add_to_hass(hass)
+    _telecommande_avec_pile(hass)
+    hass.states.async_set("sensor.autre_pile", "50", {"device_class": "battery"})
+    await _sous_entree(
+        hass, entree, "telecommande",
+        {
+            "nom": "Porte-clés", "source": "event", "entite_event": "event.porte_cles",
+            "actions": {}, "entite_pile": "sensor.autre_pile",
+        },
+    )
+    (t,) = _sous_entrees(entree, "telecommande")
+    assert t.data["entite_pile"] == "sensor.autre_pile"
+
+
+async def test_telecommande_reconfigure(hass, entree):
+    entree.add_to_hass(hass)
+    _telecommande_avec_pile(hass)
+    hass.states.async_set("sensor.autre_pile", "50", {"device_class": "battery"})
+    await _sous_entree(
+        hass, entree, "telecommande",
+        {
+            "nom": "Porte-clés", "source": "event", "entite_event": "event.porte_cles",
+            "actions": {"disarm": "press_2"},
+        },
+    )
+    (t,) = _sous_entrees(entree, "telecommande")
+    formulaire, result = await _reconfigurer(
+        hass, entree, t,
+        {
+            "nom": "Clés", "source": "event", "entite_event": "event.porte_cles",
+            "actions": {"disarm": "press_3"}, "entite_pile": "sensor.autre_pile",
+            "arret_autorise": True,
+        },
+    )
+    assert formulaire["step_id"] == "reconfigure"
+    schema = formulaire["data_schema"]
+    assert _suggere(schema, "nom") == "Porte-clés"
+    assert _suggere(schema, "entite_event") == "event.porte_cles"
+    assert _suggere(schema, "disarm") == "press_2"
+    assert _suggere(schema, "entite_pile") == "sensor.telecommande_batterie"
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    t = entree.subentries[t.subentry_id]
+    assert t.title == "Clés"
+    assert t.data["entite_pile"] == "sensor.autre_pile"
+    assert t.data["actions"]["disarm"] == "press_3"
+    assert t.data["arret_autorise"] is True
+    assert t.data["ancienne_centrale"] is False
+
+
+async def test_telecommande_reconfigure_pile_videe(hass, entree):
+    entree.add_to_hass(hass)
+    _telecommande_avec_pile(hass)
+    await _sous_entree(
+        hass, entree, "telecommande",
+        {"nom": "T", "source": "event", "entite_event": "event.porte_cles", "actions": {}},
+    )
+    (t,) = _sous_entrees(entree, "telecommande")
+    assert t.data["entite_pile"] == "sensor.telecommande_batterie"
+    _, result = await _reconfigurer(
+        hass, entree, t,
+        {"nom": "T", "source": "event", "entite_event": "event.porte_cles", "actions": {}},
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert entree.subentries[t.subentry_id].data["entite_pile"] is None
 
 
 async def test_telecommande_source_incomplete(hass, entree):

@@ -20,7 +20,11 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import section
-from homeassistant.helpers import entity_registry as er, selector
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    selector,
+)
 
 from .codes import code_valide, hacher, verifier
 from .const import (
@@ -351,18 +355,32 @@ def _nom_affiche(hass: HomeAssistant, entite: str) -> str:
     return entite
 
 
-def pile_proposee(hass: HomeAssistant, entite: str) -> str | None:
-    """Entité ``sensor`` de pile du même appareil que ``entite``, s'il y en a une."""
+def pile_de_l_appareil(
+    hass: HomeAssistant, *, entite: str | None = None, ieee: str | None = None
+) -> str | None:
+    """Entité ``sensor`` de pile de l'appareil de ``entite``, sinon de l'appareil ZHA ``ieee``."""
     registre = er.async_get(hass)
-    inscrite = registre.async_get(entite)
-    if inscrite is None or inscrite.device_id is None:
+    id_appareil = None
+    if entite is not None and (inscrite := registre.async_get(entite)):
+        id_appareil = inscrite.device_id
+    if id_appareil is None and ieee is not None:
+        appareil = dr.async_get(hass).async_get_device(
+            connections={(dr.CONNECTION_ZIGBEE, ieee)}
+        )
+        id_appareil = appareil.id if appareil else None
+    if id_appareil is None:
         return None
-    for voisine in er.async_entries_for_device(registre, inscrite.device_id):
+    for voisine in er.async_entries_for_device(registre, id_appareil):
         if voisine.domain == "sensor" and (
             voisine.device_class or voisine.original_device_class
         ) == SensorDeviceClass.BATTERY:
             return voisine.entity_id
     return None
+
+
+def pile_proposee(hass: HomeAssistant, entite: str) -> str | None:
+    """Entité ``sensor`` de pile du même appareil que ``entite``, s'il y en a une."""
+    return pile_de_l_appareil(hass, entite=entite)
 
 
 def _valeurs_par_defaut(type_capteur: TypeCapteur) -> dict[str, Any]:
@@ -536,46 +554,25 @@ class CapteurFlow(ConfigSubentryFlow):
 # --- Télécommandes et claviers ---------------------------------------------------
 
 
+def _selecteur_pile() -> selector.EntitySelector:
+    return selector.EntitySelector(
+        selector.EntitySelectorConfig(
+            domain="sensor", device_class=SensorDeviceClass.BATTERY
+        )
+    )
+
+
 class TelecommandeFlow(ConfigSubentryFlow):
     """Télécommande : un bouton (événement ou commande ZHA) par action."""
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
+    def _afficher(
+        self,
+        etape: str,
+        suggestions: dict[str, Any] | None,
+        erreurs: dict[str, str],
     ) -> SubentryFlowResult:
-        """Étape unique ; « ancienne centrale » n'est proposée qu'en rodage."""
+        """Formulaire ; « ancienne centrale » n'est proposée qu'en rodage."""
         rodage = bool(self._get_entry().options.get(CONF_RODAGE, False))
-        erreurs: dict[str, str] = {}
-        if user_input is not None:
-            if not _texte(user_input.get(CHAMP_NOM)):
-                erreurs[CHAMP_NOM] = "nom_requis"
-            source = user_input[CONF_SOURCE]
-            entite_event = ieee = None
-            if source == SOURCE_EVENT:
-                entite_event = _texte(user_input.get(CONF_ENTITE_EVENT))
-                if entite_event is None:
-                    erreurs[CONF_ENTITE_EVENT] = "entite_event_requise"
-            else:
-                ieee = normaliser_ieee(user_input.get(CONF_IEEE))
-                if ieee is None:
-                    erreurs[CONF_IEEE] = "ieee_invalide"
-            if not erreurs:
-                actions = user_input.get(CONF_ACTIONS) or {}
-                return self.async_create_entry(
-                    title=user_input[CHAMP_NOM].strip(),
-                    data={
-                        CONF_SOURCE: source,
-                        CONF_ENTITE_EVENT: entite_event,
-                        CONF_IEEE: ieee,
-                        CONF_ACTIONS: {
-                            action: _texte(actions.get(action)) or ""
-                            for action in ACTIONS_TELECOMMANDE
-                        },
-                        CONF_ARRET_AUTORISE: bool(user_input[CONF_ARRET_AUTORISE]),
-                        # Hors rodage, le champ est absent : toujours faux.
-                        CONF_ANCIENNE_CENTRALE: rodage
-                        and bool(user_input.get(CONF_ANCIENNE_CENTRALE, False)),
-                    },
-                )
         champs: dict[Any, Any] = {
             vol.Required(CHAMP_NOM): _TEXTE,
             vol.Required(CONF_SOURCE, default=SOURCE_EVENT): selector.SelectSelector(
@@ -589,6 +586,7 @@ class TelecommandeFlow(ConfigSubentryFlow):
                 selector.EntitySelectorConfig(domain="event")
             ),
             vol.Optional(CONF_IEEE): _TEXTE,
+            vol.Optional(CONF_ENTITE_PILE): _selecteur_pile(),
             vol.Required(CONF_ACTIONS): section(
                 vol.Schema(
                     {vol.Optional(action): _TEXTE for action in ACTIONS_TELECOMMANDE}
@@ -598,11 +596,86 @@ class TelecommandeFlow(ConfigSubentryFlow):
         }
         if rodage:
             champs[vol.Required(CONF_ANCIENNE_CENTRALE, default=False)] = _BOOLEEN
-        schema = vol.Schema(champs)
         return self.async_show_form(
-            step_id="user",
-            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            step_id=etape,
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(champs), suggestions
+            ),
             errors=erreurs,
+        )
+
+    def _valider(
+        self, saisie: dict[str, Any]
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """Erreurs et données de la sous-entrée (sans la pile, laissée à l'appelant)."""
+        rodage = bool(self._get_entry().options.get(CONF_RODAGE, False))
+        erreurs: dict[str, str] = {}
+        if not _texte(saisie.get(CHAMP_NOM)):
+            erreurs[CHAMP_NOM] = "nom_requis"
+        source = saisie[CONF_SOURCE]
+        entite_event = ieee = None
+        if source == SOURCE_EVENT:
+            entite_event = _texte(saisie.get(CONF_ENTITE_EVENT))
+            if entite_event is None:
+                erreurs[CONF_ENTITE_EVENT] = "entite_event_requise"
+        else:
+            ieee = normaliser_ieee(saisie.get(CONF_IEEE))
+            if ieee is None:
+                erreurs[CONF_IEEE] = "ieee_invalide"
+        if erreurs:
+            return erreurs, {}
+        actions = saisie.get(CONF_ACTIONS) or {}
+        return {}, {
+            CONF_SOURCE: source,
+            CONF_ENTITE_EVENT: entite_event,
+            CONF_IEEE: ieee,
+            CONF_ACTIONS: {
+                action: _texte(actions.get(action)) or ""
+                for action in ACTIONS_TELECOMMANDE
+            },
+            CONF_ARRET_AUTORISE: bool(saisie[CONF_ARRET_AUTORISE]),
+            # Hors rodage, le champ est absent : toujours faux.
+            CONF_ANCIENNE_CENTRALE: rodage
+            and bool(saisie.get(CONF_ANCIENNE_CENTRALE, False)),
+            CONF_ENTITE_PILE: _texte(saisie.get(CONF_ENTITE_PILE)),
+        }
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Création ; la pile de l'appareil est proposée si le champ est vide."""
+        if user_input is None:
+            return self._afficher("user", None, {})
+        erreurs, donnees = self._valider(user_input)
+        if erreurs:
+            return self._afficher("user", user_input, erreurs)
+        if donnees[CONF_ENTITE_PILE] is None:
+            donnees[CONF_ENTITE_PILE] = pile_de_l_appareil(
+                self.hass,
+                entite=donnees[CONF_ENTITE_EVENT],
+                ieee=donnees[CONF_IEEE],
+            )
+        return self.async_create_entry(
+            title=user_input[CHAMP_NOM].strip(), data=donnees
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Modification ; un champ pile vidé reste vide (pas de reproposition)."""
+        sous_entree = self._get_reconfigure_subentry()
+        if user_input is None:
+            return self._afficher(
+                "reconfigure", {**sous_entree.data, CHAMP_NOM: sous_entree.title}, {}
+            )
+        erreurs, donnees = self._valider(user_input)
+        if erreurs:
+            return self._afficher("reconfigure", user_input, erreurs)
+        return self.async_update_and_abort(
+            self._get_entry(),
+            sous_entree,
+            title=user_input[CHAMP_NOM].strip(),
+            data=donnees,
         )
 
 

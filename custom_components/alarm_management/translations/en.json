@@ -187,7 +187,8 @@
     "telecommande": {
       "entry_type": "Remote",
       "initiate_flow": {
-        "user": "Add a remote"
+        "user": "Add a remote",
+        "reconfigure": "Edit the remote"
       },
       "step": {
         "user": {
@@ -198,10 +199,40 @@
             "entite_event": "Event entity",
             "ieee": "Zigbee IEEE address",
             "arret_autorise": "Disarm allowed",
-            "ancienne_centrale": "Old alarm panel (break-in only)"
+            "ancienne_centrale": "Old alarm panel (break-in only)",
+            "entite_pile": "Battery entity"
           },
           "data_description": {
-            "arret_autorise": "Owning the remote is enough to disarm, without a code."
+            "arret_autorise": "Owning the remote is enough to disarm, without a code.",
+            "entite_pile": "Proposed from the same device when there is one; leave empty to follow no battery."
+          },
+          "sections": {
+            "actions": {
+              "name": "Buttons",
+              "description": "Event type or ZHA command of each button; empty = none.",
+              "data": {
+                "armed_away": "Arm away",
+                "armed_night": "Arm night",
+                "disarm": "Disarm",
+                "panic": "Panic"
+              }
+            }
+          }
+        },
+        "reconfigure": {
+          "title": "Remote",
+          "data": {
+            "nom": "Name",
+            "source": "Source",
+            "entite_event": "Event entity",
+            "ieee": "Zigbee IEEE address",
+            "arret_autorise": "Disarm allowed",
+            "ancienne_centrale": "Old alarm panel (break-in only)",
+            "entite_pile": "Battery entity"
+          },
+          "data_description": {
+            "arret_autorise": "Owning the remote is enough to disarm, without a code.",
+            "entite_pile": "Proposed from the same device when there is one; leave empty to follow no battery."
           },
           "sections": {
             "actions": {
@@ -221,6 +252,9 @@
         "nom_requis": "Enter a name.",
         "entite_event_requise": "Choose the event entity.",
         "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits."
+      },
+      "abort": {
+        "reconfigure_successful": "Changes saved."
       }
     },
     "clavier": {
