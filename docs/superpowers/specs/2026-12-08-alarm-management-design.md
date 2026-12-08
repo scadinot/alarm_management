@@ -270,6 +270,15 @@ envoyée aux autres personnes de la cascade.
   délai, armé, arrêté) ; le constructeur vérifie comment ZHA transmet le code
   saisi (attributs, `zha_event`) et ce qui est possible pour renvoyer l'état.
   Repli : clavier vu comme une suite d'événements.
+  **Décision de l'utilisateur (08/12/2026) : le clavier sera choisi pour que
+  les codes par personne et le code sous contrainte marchent au clavier.**
+  Critère d'achat : sous ZHA, le clavier doit **transmettre le code saisi**
+  dans son `zha_event` (`args.code`, commande `arm` avec le mode demandé), que
+  l'intégration vérifie elle-même. Le code maître de ZHA (Configurer → options
+  du panneau d'alarme) ne sert alors qu'à faire émettre l'événement. Modèles
+  cités par la communauté HA avec ce fonctionnement : **frient KEPZB-110**
+  (certifié *Works with Home Assistant*), Xfinity XHK1-UE, Centralite 3400 ;
+  témoignages de forum, à vérifier sur l'appareil avant de généraliser.
 - **Télécommandes** : entités `event` ou déclencheurs d'appareil ; une
   sous-entrée `telecommande` associe chaque bouton à : marche Absent, marche
   Nuit, arrêt, panique. L'arrêt par télécommande est **une option par
@@ -522,7 +531,5 @@ au lot 4 si le lot 1 devient trop gros (au jugement du constructeur).
   « à froid » (un SMS spontané n'arrive pas au numéro court). Les garder
   seulement en réponse, louer un numéro virtuel, ou les retirer ?
 - **Contacts de la cascade** : qui, dans quel ordre ?
-- **Clavier et codes** : sous ZHA, un clavier IAS ACE semble vérifier le code
-  lui-même (un seul code), sans le transmettre ; les codes par personne et le
-  code sous contrainte ne marcheraient alors pas au clavier, là où la
-  contrainte compte le plus. Accepter, ou choisir le clavier en fonction ?
+- ~~Clavier et codes~~ : **tranché le 08/12/2026**, le clavier est choisi en
+  fonction (§ 5.5).
