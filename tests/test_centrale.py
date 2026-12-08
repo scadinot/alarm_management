@@ -1247,6 +1247,37 @@ async def test_essai_sans_rien_a_couper_drapeau_baisse_apres_turn_on(hass, freez
     assert appels_vus == ["on"]
 
 
+async def test_desarmement_pendant_un_essai_puis_dechargement_recoupe(hass, freezer):
+    """Copilot 4845385533 : un arrêt qui interrompt un essai garde le drapeau
+    d'essai jusqu'à la fin de son turn_off ; un déchargement pendant ce
+    turn_off lent recoupe donc la sirène."""
+    relache = asyncio.Event()
+    appels_vus: list[str] = []
+
+    async def turn_on(call):
+        appels_vus.append("on")
+
+    async def turn_off(call):
+        appels_vus.append("off")
+        if appels_vus.count("off") == 1:
+            await relache.wait()  # seul le turn_off de l'arrêt est lent
+
+    hass.services.async_register("switch", "turn_on", turn_on)
+    hass.services.async_register("switch", "turn_off", turn_off)
+    sirenes = Sirenes(hass, ["switch.sirene_garage"], False)
+    try:
+        await sirenes.async_essai()
+        sirenes.arret()  # désarmement pendant l'essai
+        for _ in range(5):
+            await asyncio.sleep(0)  # le turn_off de l'arrêt attend sa réponse
+        assert appels_vus == ["on", "off"]
+        await sirenes.async_arreter()
+        assert appels_vus == ["on", "off", "off"]  # l'essai est recoupé
+    finally:
+        relache.set()
+        await hass.async_block_till_done()
+
+
 async def test_coupure_programmee_suivie_et_reprise_au_dechargement(hass, freezer):
     """Copilot 4841974098 : la coupure programmée d'un essai est une tâche suivie ;
     le déchargement l'annule et l'attend, puis recoupe (essai pas encore fini)."""

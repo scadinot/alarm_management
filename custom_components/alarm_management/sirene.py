@@ -127,13 +127,16 @@ class Sirenes:
             self._essai_en_cours = False
 
     async def async_arret(self) -> None:
-        """Coupe toutes les sirènes (sans effet indésirable si elles le sont déjà)."""
+        """Coupe toutes les sirènes (sans effet indésirable si elles le sont déjà).
+
+        Un essai interrompu garde son drapeau jusqu'à la fin du turn_off : un
+        déchargement pendant cette coupure la refait."""
         async with self._verrou:
             self._generation += 1
             self._annuler_arret()
-            self._essai_en_cours = False
             if not self._rodage:
                 await self._appeler_tous(_arrets(self._entites))
+            self._essai_en_cours = False
 
     async def async_essai(self) -> None:
         """Essai de sirène : 2 secondes."""
