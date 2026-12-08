@@ -9,5 +9,263 @@
     "abort": {
       "single_instance_allowed": "Alarm Management est déjà configuré."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Réglages de l'alarme",
+        "sections": {
+          "modes": {
+            "name": "Modes",
+            "description": "Délais en secondes.",
+            "data": {
+              "armed_away_actif": "Absent : actif",
+              "armed_night_actif": "Nuit : actif",
+              "armed_vacation_actif": "Vacances : actif",
+              "armed_away_delai_sortie": "Absent : délai de sortie",
+              "armed_night_delai_sortie": "Nuit : délai de sortie",
+              "armed_vacation_delai_sortie": "Vacances : délai de sortie",
+              "armed_away_delai_entree": "Absent : délai d'entrée",
+              "armed_night_delai_entree": "Nuit : délai d'entrée",
+              "armed_vacation_delai_entree": "Vacances : délai d'entrée"
+            }
+          },
+          "sirene": {
+            "name": "Sirène",
+            "description": "Durées en secondes.",
+            "data": {
+              "sirenes": "Sirènes",
+              "armed_away_duree_sirene": "Absent : durée de sirène",
+              "armed_night_duree_sirene": "Nuit : durée de sirène",
+              "armed_vacation_duree_sirene": "Vacances : durée de sirène",
+              "duree_panique": "Durée de sirène de panique"
+            }
+          },
+          "surveillance": {
+            "name": "Surveillance",
+            "data": {
+              "supervision_minutes": "Défaut d'un capteur injoignable après",
+              "seuil_pile": "Seuil de pile faible",
+              "fenetre_groupe": "Fenêtre des groupes"
+            },
+            "data_description": {
+              "fenetre_groupe": "Secondes pendant lesquelles deux capteurs d'un même groupe doivent se déclencher."
+            }
+          },
+          "automatismes": {
+            "name": "Automatismes",
+            "data": {
+              "proposer_au_depart": "Proposer la marche au départ de tous",
+              "marche_auto_minutes": "Marche Absent automatique après",
+              "heure_nuit": "Heure de mise en marche Nuit",
+              "action_nuit": "À l'heure de nuit"
+            },
+            "data_description": {
+              "marche_auto_minutes": "Minutes sans réponse ; 0 = jamais.",
+              "heure_nuit": "Vide = pas de mise en marche Nuit."
+            }
+          },
+          "rodage": {
+            "name": "Rodage",
+            "data": {
+              "rodage": "Mode rodage"
+            },
+            "data_description": {
+              "rodage": "Sirène inhibée et alertes envoyées à vous seul, pendant que l'ancienne centrale reste en service."
+            }
+          }
+        }
+      }
+    }
+  },
+  "config_subentries": {
+    "personne": {
+      "entry_type": "Personne",
+      "initiate_flow": {
+        "user": "Ajouter une personne",
+        "reconfigure": "Modifier la personne"
+      },
+      "step": {
+        "user": {
+          "title": "Personne",
+          "data": {
+            "nom": "Nom",
+            "code": "Code",
+            "contrainte": "Code sous contrainte",
+            "arret_permis": "Peut arrêter l'alarme",
+            "entite_personne": "Personne liée",
+            "notify": "Service de notification",
+            "telephone": "Numéro de téléphone"
+          },
+          "data_description": {
+            "code": "4 à 12 chiffres. Laisser vide pour un contact à prévenir, sans droit de commande.",
+            "contrainte": "Facultatif. Arrête normalement mais prévient discrètement les autres personnes.",
+            "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
+            "notify": "Par exemple notify.mobile_app_telephone.",
+            "telephone": "Numéro français ou international, enregistré au format 0033…."
+          }
+        },
+        "reconfigure": {
+          "title": "Personne",
+          "data": {
+            "nom": "Nom",
+            "code": "Code",
+            "contrainte": "Code sous contrainte",
+            "arret_permis": "Peut arrêter l'alarme",
+            "entite_personne": "Personne liée",
+            "notify": "Service de notification",
+            "telephone": "Numéro de téléphone",
+            "supprimer_contrainte": "Supprimer le code sous contrainte"
+          },
+          "data_description": {
+            "code": "Laisser vide pour garder le code actuel.",
+            "contrainte": "Laisser vide pour garder le code sous contrainte actuel.",
+            "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
+            "notify": "Par exemple notify.mobile_app_telephone.",
+            "telephone": "Numéro français ou international, enregistré au format 0033…."
+          }
+        }
+      },
+      "error": {
+        "code_invalide": "Un code compte de 4 à 12 chiffres.",
+        "code_deja_utilise": "Ce code est déjà utilisé par une autre personne.",
+        "contrainte_egale_code": "Le code sous contrainte doit différer du code.",
+        "contrainte_sans_code": "Un code sous contrainte demande un code.",
+        "telephone_invalide": "Numéro de téléphone non reconnu."
+      }
+    },
+    "capteur": {
+      "entry_type": "Capteur",
+      "initiate_flow": {
+        "user": "Ajouter un capteur",
+        "reconfigure": "Modifier le capteur"
+      },
+      "step": {
+        "user": {
+          "title": "Capteur",
+          "data": {
+            "entite": "Entité",
+            "type": "Type"
+          }
+        },
+        "options": {
+          "title": "Options du capteur",
+          "data": {
+            "modes": "Surveillé dans les modes",
+            "delai_sortie": "Utiliser le délai de sortie",
+            "delai_entree": "Utiliser le délai d'entrée",
+            "delai_entree_propre": "Délai d'entrée propre au capteur",
+            "toujours_actif": "Toujours actif",
+            "ouvert_permis": "Ouvert permis après la mise en marche",
+            "marche_fermeture": "Mise en marche terminée à la fermeture",
+            "exclusion_auto": "Exclusion automatique si ouvert, dans les modes",
+            "si_injoignable": "Déclencher si injoignable",
+            "groupe": "Groupe",
+            "entite_pile": "Entité de pile"
+          },
+          "data_description": {
+            "delai_entree_propre": "En secondes ; vide = le délai d'entrée du mode.",
+            "ouvert_permis": "La 1re activation après la mise en marche est ignorée.",
+            "marche_fermeture": "Le délai de sortie s'achève à la fermeture de ce capteur (anti-rebond 5 s).",
+            "groupe": "Il faut deux capteurs différents d'un même groupe pour déclencher.",
+            "entite_pile": "Proposée depuis le même appareil s'il y en a une."
+          }
+        }
+      },
+      "abort": {
+        "already_configured": "Cette entité est déjà un capteur de l'alarme."
+      }
+    },
+    "telecommande": {
+      "entry_type": "Télécommande",
+      "initiate_flow": {
+        "user": "Ajouter une télécommande"
+      },
+      "step": {
+        "user": {
+          "title": "Télécommande",
+          "data": {
+            "nom": "Nom",
+            "source": "Source",
+            "entite_event": "Entité event",
+            "ieee": "Adresse IEEE Zigbee",
+            "arret_autorise": "Arrêt autorisé",
+            "ancienne_centrale": "Ancienne centrale (rodage seulement)"
+          },
+          "data_description": {
+            "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code."
+          },
+          "sections": {
+            "actions": {
+              "name": "Boutons",
+              "description": "Type d'événement ou commande ZHA de chaque bouton ; vide = aucune.",
+              "data": {
+                "armed_away": "Marche Absent",
+                "armed_night": "Marche Nuit",
+                "disarm": "Arrêt",
+                "panic": "Panique"
+              }
+            }
+          }
+        }
+      },
+      "error": {
+        "entite_event_requise": "Choisir l'entité event.",
+        "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux."
+      }
+    },
+    "clavier": {
+      "entry_type": "Clavier",
+      "initiate_flow": {
+        "user": "Ajouter un clavier"
+      },
+      "step": {
+        "user": {
+          "title": "Clavier Zigbee",
+          "data": {
+            "nom": "Nom",
+            "ieee": "Adresse IEEE Zigbee",
+            "entite_zha": "Panneau d'alarme ZHA du clavier",
+            "code_maitre_zha": "Code maître de ZHA"
+          },
+          "data_description": {
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne."
+          }
+        }
+      },
+      "error": {
+        "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux."
+      }
+    }
+  },
+  "selector": {
+    "action_nuit": {
+      "options": {
+        "proposer": "Proposer la marche",
+        "armer": "Mettre en marche Nuit"
+      }
+    },
+    "mode": {
+      "options": {
+        "armed_away": "Absent",
+        "armed_night": "Nuit",
+        "armed_vacation": "Vacances"
+      }
+    },
+    "type_capteur": {
+      "options": {
+        "porte": "Porte",
+        "fenetre": "Fenêtre",
+        "mouvement": "Mouvement",
+        "sabotage": "Sabotage",
+        "environnement": "Environnement (fumée, CO, gaz, fuite d'eau, chaleur)"
+      }
+    },
+    "source_telecommande": {
+      "options": {
+        "event": "Entité event",
+        "zha": "Commande ZHA"
+      }
+    }
   }
 }

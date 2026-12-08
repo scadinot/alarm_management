@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .machine import Mode
+
 DOMAIN = "alarm_management"
 TITRE = "Alarme"
 
@@ -31,6 +33,54 @@ SOUS_ENTREE_CAPTEUR = "capteur"
 SOUS_ENTREE_TELECOMMANDE = "telecommande"
 SOUS_ENTREE_CLAVIER = "clavier"
 
+# Clés des données de la sous-entrée « personne » (le nom est le titre).
+CONF_CODE = "code"
+CONF_CONTRAINTE = "contrainte"
+CONF_ARRET_PERMIS = "arret_permis"
+CONF_ENTITE_PERSONNE = "entite_personne"
+CONF_NOTIFY = "notify"
+CONF_TELEPHONE = "telephone"
+
+# Clés des données de la sous-entrée « capteur » (le nom affiché est le titre).
+CONF_ENTITE = "entite"
+CONF_TYPE = "type"
+CONF_MODES_CAPTEUR = "modes"
+CONF_UTILISE_DELAI_SORTIE = "delai_sortie"
+CONF_UTILISE_DELAI_ENTREE = "delai_entree"
+CONF_DELAI_ENTREE_PROPRE = "delai_entree_propre"
+CONF_TOUJOURS_ACTIF = "toujours_actif"
+CONF_OUVERT_PERMIS = "ouvert_permis"
+CONF_MARCHE_FERMETURE = "marche_fermeture"
+CONF_EXCLUSION_AUTO = "exclusion_auto"
+CONF_SI_INJOIGNABLE = "si_injoignable"
+CONF_GROUPE = "groupe"
+CONF_ENTITE_PILE = "entite_pile"
+CONF_INCENDIE = "incendie"
+
+# Classes d'entité qui font d'un capteur un détecteur d'incendie.
+CLASSES_INCENDIE = frozenset({"smoke", "gas", "carbon_monoxide", "heat"})
+
+# Clés des données de la sous-entrée « telecommande ».
+CONF_SOURCE = "source"
+CONF_ENTITE_EVENT = "entite_event"
+CONF_IEEE = "ieee"
+CONF_ACTIONS = "actions"
+CONF_ARRET_AUTORISE = "arret_autorise"
+CONF_ANCIENNE_CENTRALE = "ancienne_centrale"
+SOURCE_EVENT = "event"
+SOURCE_ZHA = "zha"
+# Actions d'une télécommande, chacune associée à un bouton (vide = aucune).
+ACTION_ARMED_AWAY = "armed_away"
+ACTION_ARMED_NIGHT = "armed_night"
+ACTION_DISARM = "disarm"
+ACTION_PANIC = "panic"
+ACTIONS_TELECOMMANDE = (ACTION_ARMED_AWAY, ACTION_ARMED_NIGHT, ACTION_DISARM, ACTION_PANIC)
+
+# Clés des données de la sous-entrée « clavier » (CONF_IEEE en plus).
+CONF_ENTITE_ZHA = "entite_zha"
+# Code maître de ZHA : celui du clavier, pas celui d'une personne.
+CONF_CODE_MAITRE_ZHA = "code_maitre_zha"
+
 # Valeurs possibles de CONF_ACTION_NUIT.
 ACTION_NUIT_PROPOSER = "proposer"
 ACTION_NUIT_ARMER = "armer"
@@ -38,19 +88,19 @@ ACTION_NUIT_ARMER = "armer"
 OPTIONS_PAR_DEFAUT: dict[str, Any] = {
     CONF_RODAGE: True,
     CONF_MODES: {
-        "armed_away": {
+        Mode.ABSENT.value: {
             CONF_ACTIF: True,
             CONF_DELAI_SORTIE: 60,
             CONF_DELAI_ENTREE: 30,
             CONF_DUREE_SIRENE: 180,
         },
-        "armed_night": {
+        Mode.NUIT.value: {
             CONF_ACTIF: True,
             CONF_DELAI_SORTIE: 0,
             CONF_DELAI_ENTREE: 30,
             CONF_DUREE_SIRENE: 180,
         },
-        "armed_vacation": {
+        Mode.VACANCES.value: {
             CONF_ACTIF: True,
             CONF_DELAI_SORTIE: 60,
             CONF_DELAI_ENTREE: 30,
