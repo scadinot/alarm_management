@@ -67,6 +67,28 @@ async def test_panneau_retire_a_la_suppression(hass):
     assert PANEL_URL_PATH not in hass.data[frontend.DATA_PANELS]
 
 
+async def test_panneau_d_un_autre_garde_a_la_suppression(hass):
+    """Copilot 4845385462 : un panneau ``alarme`` existant (pas le nôtre) n'est
+    ni remplacé ni retiré à la suppression de l'intégration."""
+    from homeassistant.setup import async_setup_component
+
+    assert await async_setup_component(hass, "frontend", {})
+    frontend.async_register_built_in_panel(
+        hass,
+        "iframe",
+        "Autre",
+        "mdi:web",
+        frontend_url_path=PANEL_URL_PATH,
+        config={"url": "https://exemple.test"},
+    )
+    autre = hass.data[frontend.DATA_PANELS][PANEL_URL_PATH]
+    entree = await installer(hass)
+    assert hass.data[frontend.DATA_PANELS][PANEL_URL_PATH] is autre
+    assert await hass.config_entries.async_remove(entree.entry_id)
+    await hass.async_block_till_done()
+    assert hass.data[frontend.DATA_PANELS].get(PANEL_URL_PATH) is autre
+
+
 def test_fichier_js_present():
     assert JS.is_file()
     texte = JS.read_text(encoding="utf-8")

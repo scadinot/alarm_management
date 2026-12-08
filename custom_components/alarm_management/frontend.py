@@ -24,6 +24,8 @@ STATIC_PATH = "/alarm_management_static"
 JS_FILENAME = "alarm_management_panel.js"
 
 _STATIC_KEY = f"{DOMAIN}_static_registered"
+# Vrai seulement si le panneau « alarme » en place a été créé par nous.
+_PANEL_KEY = f"{DOMAIN}_panel_registered"
 
 
 async def async_register_panel(hass: HomeAssistant) -> None:
@@ -36,7 +38,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         hass.data[_STATIC_KEY] = True
 
     if PANEL_URL_PATH in hass.data.get(frontend.DATA_PANELS, {}):
-        return
+        return  # le nôtre (rechargement) ou celui d'un autre : on n'y touche pas
 
     # Version dans l'adresse : chaque mise à jour a sa propre adresse, le
     # navigateur ne peut pas ressortir l'ancien fichier de son cache.
@@ -52,10 +54,13 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         require_admin=False,
         embed_iframe=False,
     )
+    hass.data[_PANEL_KEY] = True
 
 
 @callback
 def async_unregister_panel(hass: HomeAssistant) -> None:
-    """Retire le panneau s'il est enregistré."""
-    if PANEL_URL_PATH in hass.data.get(frontend.DATA_PANELS, {}):
+    """Retire le panneau, seulement s'il a été créé par Alarm Management."""
+    if hass.data.pop(_PANEL_KEY, False) and PANEL_URL_PATH in hass.data.get(
+        frontend.DATA_PANELS, {}
+    ):
         frontend.async_remove_panel(hass, PANEL_URL_PATH)
