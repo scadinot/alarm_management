@@ -134,7 +134,11 @@
         "code_deja_utilise": "Ce code est déjà utilisé par une autre personne.",
         "contrainte_egale_code": "Le code sous contrainte doit différer du code.",
         "contrainte_sans_code": "Un code sous contrainte demande un code.",
-        "telephone_invalide": "Numéro de téléphone non reconnu."
+        "telephone_invalide": "Numéro de téléphone non reconnu.",
+        "nom_requis": "Saisir un nom."
+      },
+      "abort": {
+        "reconfigure_successful": "Modifications enregistrées."
       }
     },
     "capteur": {
@@ -176,7 +180,8 @@
         }
       },
       "abort": {
-        "already_configured": "Cette entité est déjà un capteur de l'alarme."
+        "already_configured": "Cette entité est déjà un capteur de l'alarme.",
+        "reconfigure_successful": "Modifications enregistrées."
       }
     },
     "telecommande": {
@@ -213,6 +218,7 @@
         }
       },
       "error": {
+        "nom_requis": "Saisir un nom.",
         "entite_event_requise": "Choisir l'entité event.",
         "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux."
       }
@@ -237,6 +243,7 @@
         }
       },
       "error": {
+        "nom_requis": "Saisir un nom.",
         "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux."
       }
     }

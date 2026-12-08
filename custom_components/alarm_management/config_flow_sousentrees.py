@@ -246,6 +246,8 @@ class PersonneFlow(ConfigSubentryFlow):
     ) -> tuple[dict[str, str], dict[str, Any]]:
         """Erreurs par champ, et données à stocker si aucune."""
         erreurs: dict[str, str] = {}
+        if not _texte(saisie.get(CHAMP_NOM)):
+            erreurs[CHAMP_NOM] = "nom_requis"
         code = _texte(saisie.get(CONF_CODE))
         contrainte = _texte(saisie.get(CONF_CONTRAINTE))
         supprimer = bool(saisie.get(CHAMP_SUPPRIMER_CONTRAINTE, False))
@@ -528,6 +530,8 @@ class TelecommandeFlow(ConfigSubentryFlow):
         rodage = bool(self._get_entry().options.get(CONF_RODAGE, False))
         erreurs: dict[str, str] = {}
         if user_input is not None:
+            if not _texte(user_input.get(CHAMP_NOM)):
+                erreurs[CHAMP_NOM] = "nom_requis"
             source = user_input[CONF_SOURCE]
             entite_event = ieee = None
             if source == SOURCE_EVENT:
@@ -595,10 +599,12 @@ class ClavierFlow(ConfigSubentryFlow):
         """Étape unique."""
         erreurs: dict[str, str] = {}
         if user_input is not None:
+            if not _texte(user_input.get(CHAMP_NOM)):
+                erreurs[CHAMP_NOM] = "nom_requis"
             ieee = normaliser_ieee(user_input.get(CONF_IEEE))
             if ieee is None:
                 erreurs[CONF_IEEE] = "ieee_invalide"
-            else:
+            if not erreurs:
                 return self.async_create_entry(
                     title=user_input[CHAMP_NOM].strip(),
                     data={

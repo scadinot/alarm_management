@@ -134,7 +134,11 @@
         "code_deja_utilise": "This code is already used by someone else.",
         "contrainte_egale_code": "The duress code must differ from the code.",
         "contrainte_sans_code": "A duress code requires a code.",
-        "telephone_invalide": "Unrecognised phone number."
+        "telephone_invalide": "Unrecognised phone number.",
+        "nom_requis": "Enter a name."
+      },
+      "abort": {
+        "reconfigure_successful": "Changes saved."
       }
     },
     "capteur": {
@@ -176,7 +180,8 @@
         }
       },
       "abort": {
-        "already_configured": "This entity is already a sensor of the alarm."
+        "already_configured": "This entity is already a sensor of the alarm.",
+        "reconfigure_successful": "Changes saved."
       }
     },
     "telecommande": {
@@ -213,6 +218,7 @@
         }
       },
       "error": {
+        "nom_requis": "Enter a name.",
         "entite_event_requise": "Choose the event entity.",
         "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits."
       }
@@ -237,6 +243,7 @@
         }
       },
       "error": {
+        "nom_requis": "Enter a name.",
         "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits."
       }
     }

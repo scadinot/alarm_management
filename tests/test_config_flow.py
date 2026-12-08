@@ -744,3 +744,53 @@ async def test_telecommande_ancienne_centrale_absente_hors_rodage(hass):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     (telecommande,) = _sous_entrees(entree, "telecommande")
     assert telecommande.data["ancienne_centrale"] is False
+
+
+def _arbre_cles(noeud, prefixe=""):
+    cles = set()
+    for cle, valeur in noeud.items():
+        cles.add(prefixe + cle)
+        if isinstance(valeur, dict):
+            cles |= _arbre_cles(valeur, f"{prefixe}{cle}.")
+    return cles
+
+
+def test_traductions_completes():
+    """Mêmes clés dans les trois fichiers, textes écrits pour les fins de flux."""
+    from pathlib import Path
+
+    racine = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    fichiers = [
+        racine / "strings.json",
+        racine / "translations" / "en.json",
+        racine / "translations" / "fr.json",
+    ]
+    contenus = [json.loads(f.read_text(encoding="utf-8")) for f in fichiers]
+    arbres = [_arbre_cles(contenu) for contenu in contenus]
+    assert arbres[0] == arbres[1] == arbres[2]
+    for contenu in contenus:
+        sous_entrees = contenu["config_subentries"]
+        for type_ in ("personne", "capteur"):
+            texte = sous_entrees[type_]["abort"]["reconfigure_successful"]
+            assert texte and "[%key:" not in texte
+        for type_ in ("personne", "telecommande", "clavier"):
+            assert sous_entrees[type_]["error"]["nom_requis"]
+
+
+async def test_nom_requis(hass, entree):
+    entree.add_to_hass(hass)
+    saisies = {
+        "personne": {"nom": "   ", "code": CODE_A},
+        "telecommande": {
+            "nom": " ",
+            "source": "event",
+            "entite_event": "event.porte_cles",
+            "actions": {},
+        },
+        "clavier": {"nom": "", "ieee": "000d6f000a9069e7"},
+    }
+    for type_, saisie in saisies.items():
+        result = await _sous_entree(hass, entree, type_, saisie)
+        assert result["type"] is FlowResultType.FORM, type_
+        assert result["errors"] == {"nom": "nom_requis"}, type_
+    assert not entree.subentries
