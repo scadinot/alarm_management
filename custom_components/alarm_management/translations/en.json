@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Alarm Management",
+        "description": "Creates the alarm panel with its default settings. Everything else (modes, sirens, people, sensors) is set up afterwards in the options and sub-entries."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Alarm Management is already configured."
+    }
+  }
+}
