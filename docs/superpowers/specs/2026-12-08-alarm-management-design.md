@@ -199,7 +199,7 @@ Transitions :
   états, sans changer l'état de la centrale (§ 5.7).
 
 Mise en marche refusée si un capteur surveillé est ouvert et n'a ni « exclusion
-automatique » ni « ouvert permis » : événement `alarm_management_echec_marche`
+automatique » ni « ouvert permis » : événement `alarm_management_failed_to_arm`
 avec la liste, sauf **mise en marche forcée** (le capteur est exclu jusqu'à
 l'arrêt).
 
