@@ -6,6 +6,21 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.1.1] — 2026-12-08
+
+Les piles des télécommandes et des claviers sont suivies comme celles des capteurs, et les niveaux s'affichent dans le panneau.
+
+### Ajouté
+
+- **Suivi de la pile des télécommandes et des claviers** : alerte de pile faible, entrée au journal de maintenance et événement `alarm_management_battery_low`.
+- **Clé `appareil`** dans l'événement `alarm_management_battery_low`, pour identifier l'appareil concerné.
+- **Champ Pile** des sous-entrées Télécommande et Clavier, proposé automatiquement depuis le même appareil à la création, et **reconfiguration** de ces deux sous-entrées (code maître du clavier laissé vide = inchangé).
+- **Niveaux de pile dans le panneau**, et nouvelle carte **Télécommandes et claviers**.
+
+### Modifié
+
+- La marque « Pile faible » du panneau est remplacée par le niveau de pile, en orange sous le seuil (« — » sans pile).
+
 ## [0.1.0] — 2026-12-08
 
 Première version : **lot 1, la centrale**. Home Assistant devient la centrale d'alarme de la maison. Cette version ne prévient personne à distance : les alertes (SMS, appels, cascade) arrivent au lot 2.
