@@ -1216,6 +1216,37 @@ async def test_dechargement_pendant_le_turn_on_lent_d_un_essai_coupe(hass, freez
         await hass.async_block_till_done()
 
 
+async def test_essai_sans_rien_a_couper_drapeau_baisse_apres_turn_on(hass, freezer):
+    """Revue m6 : sirène qui gère seule sa durée (rien à couper ici) : le drapeau
+    d'essai reste vrai pendant le turn_on, puis retombe ; un déchargement
+    ultérieur n'envoie pas de turn_off."""
+    hass.states.async_set(SIRENE, "off", {"supported_features": AVEC_DUREE})
+    relache = asyncio.Event()
+    appels_vus: list[str] = []
+
+    async def turn_on(call):
+        appels_vus.append("on")
+        await relache.wait()
+
+    async def turn_off(call):
+        appels_vus.append("off")
+
+    hass.services.async_register("siren", "turn_on", turn_on)
+    hass.services.async_register("siren", "turn_off", turn_off)
+    sirenes = Sirenes(hass, [SIRENE], False)
+    try:
+        sirenes.essai()
+        for _ in range(5):
+            await asyncio.sleep(0)  # le turn_on attend sa réponse
+        assert appels_vus == ["on"] and sirenes._essai_en_cours
+    finally:
+        relache.set()
+        await hass.async_block_till_done()
+    assert not sirenes._essai_en_cours
+    await sirenes.async_arreter()
+    assert appels_vus == ["on"]
+
+
 async def test_coupure_programmee_suivie_et_reprise_au_dechargement(hass, freezer):
     """Copilot 4841974098 : la coupure programmée d'un essai est une tâche suivie ;
     le déchargement l'annule et l'attend, puis recoupe (essai pas encore fini)."""

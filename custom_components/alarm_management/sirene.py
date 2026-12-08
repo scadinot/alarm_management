@@ -103,6 +103,9 @@ class Sirenes:
             # coupe quand même l'essai (le switch peut déjà être allumé).
             self._essai_en_cours = essai
             await self._appeler_tous(appels)
+            if not a_couper:
+                # Chaque sirène gère seule sa durée : rien à couper ici.
+                self._essai_en_cours = False
             if duree is not None and a_couper:
                 generation = self._generation
 
