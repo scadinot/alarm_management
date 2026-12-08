@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 from datetime import datetime, timedelta, timezone
 
 from freezegun.api import FrozenDateTimeFactory
@@ -16,6 +17,12 @@ from custom_components.alarm_management.stockage import (
 )
 
 DEBUT = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def maintenant_fige(freezer: FrozenDateTimeFactory):
+    """Horloge figée à DEBUT : la purge de 90 jours se calcule par rapport à maintenant."""
+    freezer.move_to(DEBUT)
 
 
 def entree(delta_s: float = 0, *, base: datetime = DEBUT, **kw) -> Entree:
@@ -146,3 +153,60 @@ async def test_journal_illisible_donne_vide(hass, hass_storage):
     j = Journal(hass)
     await j.async_charger()
     assert j.lire() == []
+
+
+async def test_journal_horodatage_naif_ignore_au_chargement(hass, hass_storage):
+    bonne = {"horodatage": DEBUT.isoformat(), "type": "mode", "message": "ok"}
+    hass_storage[CLE_JOURNAL] = {
+        "version": 1,
+        "data": {"entrees": [bonne, {**bonne, "horodatage": "2026-12-01T12:00:00", "message": "naif"}]},
+    }
+    j = Journal(hass)
+    await j.async_charger()
+    assert [e.message for e in j.lire()] == ["ok"]
+
+
+async def test_journal_masque_non_booleen_ignore(hass, hass_storage):
+    bonne = {"horodatage": DEBUT.isoformat(), "type": "mode", "message": "ok"}
+    hass_storage[CLE_JOURNAL] = {
+        "version": 1,
+        "data": {"entrees": [bonne, {**bonne, "masque": "false", "message": "texte"}]},
+    }
+    j = Journal(hass)
+    await j.async_charger()
+    assert [e.message for e in j.lire(avec_masques=True)] == ["ok"]
+
+
+async def test_journal_ajout_entree_naive_ou_illisible_rejetee(hass, hass_storage):
+    j = Journal(hass)
+    j.ajouter(entree(0, message="ok"))
+    j.ajouter(Entree(horodatage="2026-12-01T12:00:00", type="mode", message="naif"))
+    j.ajouter(Entree(horodatage="n'importe quoi", type="mode", message="illisible"))
+    assert [e.message for e in j.lire(avec_masques=True)] == ["ok"]
+
+
+async def test_journal_ajout_entree_ancienne_purgee(hass, hass_storage):
+    j = Journal(hass)
+    j.ajouter(entree(0, message="recente"))
+    j.ajouter(entree(0, message="vieille", base=DEBUT - timedelta(days=91)))
+    assert [e.message for e in j.lire()] == ["recente"]
+
+
+async def test_journal_entree_future_n_efface_pas_le_reste(hass, hass_storage):
+    j = Journal(hass)
+    j.ajouter(entree(0, message="avant", base=DEBUT - timedelta(days=80)))
+    j.ajouter(entree(0, message="futur", base=DEBUT + timedelta(days=400)))
+    assert [e.message for e in j.lire()] == ["futur", "avant"]
+
+
+async def test_journal_purge_au_chargement(hass, hass_storage):
+    def brute(base, message):
+        return {"horodatage": base.isoformat(), "type": "mode", "message": message}
+
+    hass_storage[CLE_JOURNAL] = {
+        "version": 1,
+        "data": {"entrees": [brute(DEBUT - timedelta(days=100), "vieille"), brute(DEBUT, "recente")]},
+    }
+    j = Journal(hass)
+    await j.async_charger()
+    assert [e.message for e in j.lire()] == ["recente"]

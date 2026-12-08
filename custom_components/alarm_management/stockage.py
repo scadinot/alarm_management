@@ -11,6 +11,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 CLE_ETAT = "alarm_management.etat"
 CLE_JOURNAL = "alarm_management.journal"
@@ -57,7 +58,24 @@ class Entree:
 
 
 def _date(horodatage: str) -> datetime:
-    return datetime.fromisoformat(horodatage)
+    """Date aware ; ValueError si illisible ou sans fuseau."""
+    date = datetime.fromisoformat(horodatage)
+    if date.tzinfo is None:
+        raise ValueError("horodatage sans fuseau")
+    return date
+
+
+def _valide(entree: Entree) -> bool:
+    """Entrée bien formée : horodatage aware, textes, `masque` booléen."""
+    try:
+        _date(entree.horodatage)
+    except (TypeError, ValueError):
+        return False
+    return (
+        isinstance(entree.type, str)
+        and isinstance(entree.message, str)
+        and isinstance(entree.masque, bool)
+    )
 
 
 def _depuis_dict(brut: Any) -> Entree | None:
@@ -67,12 +85,9 @@ def _depuis_dict(brut: Any) -> Entree | None:
     noms = {f.name for f in fields(Entree)}
     try:
         entree = Entree(**{k: v for k, v in brut.items() if k in noms})
-        _date(entree.horodatage)
-    except (TypeError, ValueError):
+    except TypeError:
         return None
-    if not isinstance(entree.type, str) or not isinstance(entree.message, str):
-        return None
-    return entree
+    return entree if _valide(entree) else None
 
 
 class Journal:
@@ -93,19 +108,27 @@ class Journal:
             brutes = []
         entrees = [e for e in map(_depuis_dict, brutes) if e is not None]
         self._entrees = sorted(entrees, key=lambda e: _date(e.horodatage))
+        self._purger()
 
     def ajouter(self, entree: Entree) -> None:
         """Ajoute une entrée puis purge.
 
-        La purge est relative à l'horodatage de la nouvelle entrée (et non à
-        l'heure courante) : elle est déterministe et suit l'horloge du journal.
+        Une entrée dont l'horodatage est illisible ou sans fuseau est rejetée
+        sans erreur (jamais de plantage du journal).
         """
+        if not _valide(entree):
+            return
         self._entrees.append(entree)
         self._entrees.sort(key=lambda e: _date(e.horodatage))
-        limite = _date(entree.horodatage) - DUREE_JOURNAL
+        self._purger()
+        self._planifier()
+
+    def _purger(self) -> None:
+        """Retire les entrées de plus de 90 jours (par rapport à maintenant),
+        puis garde les 5 000 plus récentes."""
+        limite = dt_util.utcnow() - DUREE_JOURNAL
         self._entrees = [e for e in self._entrees if _date(e.horodatage) >= limite]
         del self._entrees[: max(0, len(self._entrees) - TAILLE_MAX_JOURNAL)]
-        self._planifier()
 
     def lire(
         self,
