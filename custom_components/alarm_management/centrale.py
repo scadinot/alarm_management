@@ -44,6 +44,7 @@ from homeassistant.util import dt as dt_util
 
 from .capteurs import SuiviPiles, horodatage_event, impulsion, normaliser
 from .codes import Personne, Resultat, Verificateur
+from .automatismes import Automatismes
 from .commandes import Commandes
 from .const import (
     CONF_ARRET_PERMIS,
@@ -205,6 +206,7 @@ class Centrale:
             lambda: bool(entry.options.get(CONF_RODAGE, False)),
             entry=entry,
         )
+        self._automatismes = Automatismes(hass, self, self._personnes, options)
         self._verrou = asyncio.Lock()
         self._debut = 0.0
         self._demarree = False  # machine.demarrer appelé
@@ -245,6 +247,7 @@ class Centrale:
         self._restaurer(donnees, self._debut)
         # Écoutées dès maintenant : une commande précoce démarre la machine (_section).
         await self._commandes.async_demarrer()
+        await self._automatismes.async_demarrer()
         if self._hass.state is CoreState.running:
             # Rechargement : réévaluation immédiate, sans stabilisation (un
             # changement de capteur juste après ne doit pas être perdu).
@@ -299,6 +302,7 @@ class Centrale:
         self._desabonnements.clear()
         self._piles.arreter()
         self._commandes.arreter()
+        self._automatismes.arreter()
         self._annuler_minuterie()
         await self._sirenes.async_arreter()
         async with self._verrou:  # attend la fin d'un appel en cours
