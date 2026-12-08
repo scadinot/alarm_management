@@ -442,7 +442,7 @@ class AlarmManagementPanel extends HTMLElement {
         <p class="delai">${esc(this._texteDelai())}</p>
         ${par ? `<p class="ligne-etat">${par}</p>` : ''}
         ${dernier ? `<p class="ligne-etat">${dernier}</p>` : ''}
-        ${e.rodage ? '<span class="rodage">Rodage : sirène et alertes bridées</span>' : ''}
+        ${e.rodage ? '<span class="rodage">Rodage : sirène bridée</span>' : ''}
       </section>`;
   }
 

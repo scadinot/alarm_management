@@ -244,7 +244,7 @@ Activé par défaut. Pendant le rodage :
 
 - la **sirène est inhibée** : un déclenchement, une panique ou un essai sont seulement inscrits au journal (« Sirène inhibée (rodage) ») ; le clavier ne reçoit pas l'état déclenché (il sonnerait), les autres états lui sont renvoyés ;
 - une télécommande peut être marquée **Ancienne centrale** : ses commandes sont alors suivies (marche → Absent, arrêt **sans code**, panique) pour que la famille n'ait qu'un système à manipuler. Cet arrêt sans code et rejouable n'est acceptable que parce que, en rodage, l'intégration ne protège encore rien. **Dès que le rodage est coupé, ces commandes sont refusées** (inscrit au journal) ;
-- le panneau affiche « Rodage : sirène et alertes bridées ». Les alertes à distance du lot 2 seront, en rodage, envoyées à un seul destinataire.
+- le panneau affiche « Rodage : sirène bridée ». Les alertes à distance du lot 2 seront, en rodage, envoyées à un seul destinataire.
 
 Sortie du rodage : décocher **Mode rodage** dans les options, une fois les capteurs Zigbee en place et la sirène essayée.
 
