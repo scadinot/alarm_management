@@ -6,7 +6,7 @@
 
 Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la **centrale d'alarme** de la maison : modes **Absent**, **Nuit** et **Vacances**, délais de sortie et d'entrée, capteurs typés (ouvertures, mouvement, sabotage, fumée, fuite), codes par personne avec code sous contrainte, clavier et télécommandes Zigbee, sirène, journal et panneau latéral. L'état de l'alarme survit aux redémarrages.
 
-> **Version 0.1.0 : lot 1, la centrale.** Les alertes à distance (SMS, appels vocaux, cascade, acquittement), le menu vocal sur appel entrant et les compléments (caméras, éclairage, volets, annonces, carillon) arrivent dans les versions suivantes : voir la [feuille de route](ROADMAP.md). **Cette version ne prévient personne à distance** : elle ne sonne que la sirène et n'écrit que dans le journal, les événements et les notifications de proposition de mise en marche. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
+> **Version 0.1.1 : lot 1, la centrale, avec les niveaux de pile dans le panneau.** Les alertes à distance (SMS, appels vocaux, cascade, acquittement), le menu vocal sur appel entrant et les compléments (caméras, éclairage, volets, annonces, carillon) arrivent dans les versions suivantes : voir la [feuille de route](ROADMAP.md). **Cette version ne prévient personne à distance** : elle ne sonne que la sirène et n'écrit que dans le journal, les événements et les notifications de proposition de mise en marche. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
 
 ## Table des matières
 
@@ -148,9 +148,10 @@ Une entité `event` (télécommande de l'ancienne centrale, par exemple) compte 
 | Source | **Entité event** (le bouton est l'attribut `event_type`) ou **Commande ZHA** (le bouton est la commande reçue dans `zha_event`, avec l'adresse IEEE de l'appareil). |
 | Boutons | Pour chaque action (Marche Absent, Marche Nuit, Arrêt, Panique), le type d'événement ou la commande ZHA ; vide = aucune. |
 | Arrêt autorisé | Posséder la télécommande suffit pour arrêter, **sans code**. Désactivé par défaut. |
+| Pile | Facultatif : entité `sensor` de classe batterie (en %) de la télécommande. Si le champ est laissé vide à la création, la pile est **proposée automatiquement** depuis le même appareil. Modifiable par la reconfiguration. |
 | Ancienne centrale | Proposé **seulement en rodage** : voir [Mode rodage](#mode-rodage). |
 
-Une télécommande se supprime et se recrée pour être modifiée.
+Une télécommande se **reconfigure** (source, boutons, arrêt autorisé, pile) depuis sa sous-entrée.
 
 ### Sous-entrée Clavier
 
@@ -160,8 +161,9 @@ Une télécommande se supprime et se recrée pour être modifiée.
 | Adresse IEEE Zigbee | 16 chiffres hexadécimaux (séparateurs `:` ou `-` acceptés). |
 | Panneau d'alarme ZHA du clavier | Entité `alarm_control_panel` créée par ZHA, pour renvoyer l'état au clavier. |
 | Code maître de ZHA | Le code réglé dans les options d'alarme de ZHA, **pas celui d'une personne**. Stocké dans l'entrée. |
+| Pile | Facultatif : entité `sensor` de classe batterie (en %) du clavier. Laissée vide à la création, elle est **proposée automatiquement** depuis le même appareil. Modifiable par la reconfiguration. |
 
-Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reçoit aucun retour d'état. Un clavier se supprime et se recrée pour être modifié.
+Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reçoit aucun retour d'état. Un clavier se **reconfigure** depuis sa sous-entrée ; à la reconfiguration, le code maître laissé vide reste **inchangé** (il n'est jamais réaffiché).
 
 ## Comportement
 
@@ -187,7 +189,7 @@ Une mise en marche est refusée si un capteur surveillé est ouvert, sauf s'il a
 - **Capteur « Déclencher si injoignable »** : passé le délai, il compte comme activé et, tant qu'il est en défaut, **il bloque la mise en marche normale** comme un capteur ouvert. C'est voulu. Un capteur de ce type dont la pile est morte (donc injoignable) bloque donc la mise en marche : changez la pile, ou excluez le capteur, ou forcez.
 - **Exclusion manuelle** (panneau, administrateurs) : valable dans tout état, jusqu'à l'arrêt. Réintégrer en marche un capteur encore ouvert suit les règles normales (délai d'entrée ou déclenchement).
 - **Capteurs toujours actifs** : alerte technique dans tous les états, **sans changer l'état de la centrale**. Incendie : sirène pendant la durée de panique, événement `alarm_management_triggered` de catégorie `incendie`. Fuite : événement de catégorie `fuite`, pas de sirène.
-- **Piles** : signalées une fois par passage sous le seuil (journal de type maintenance et événement `alarm_management_battery_low`), pas de répétition après un redémarrage.
+- **Piles** : celles des capteurs, des télécommandes et des claviers sont suivies. Une pile est signalée une fois par passage sous le seuil (journal de type maintenance et événement `alarm_management_battery_low`, dont la clé `appareil` indique l'appareil concerné), pas de répétition après un redémarrage.
 
 ### Codes
 
@@ -288,7 +290,7 @@ Publiés sur le bus, avec l'entité du panneau dans `entity_id` :
 | `alarm_management_panic` | `par` |
 | `alarm_management_group_first` | `groupe`, `capteur` |
 | `alarm_management_sensor_fault` / `_sensor_restored` | `capteur`, `nom` |
-| `alarm_management_battery_low` | `capteur`, `nom`, `niveau` |
+| `alarm_management_battery_low` | `capteur`, `appareil`, `nom`, `niveau` |
 | `alarm_management_wrong_code` | `source` seulement |
 
 Les valeurs de `capteur` sont des identifiants de sous-entrée. Il n'existe **aucun événement de contrainte**, volontairement.
@@ -299,7 +301,8 @@ Le panneau **Alarme** (icône bouclier) apparaît dans la barre latérale pour t
 
 - **État** : arrêtée, mise en marche, en marche (avec le mode), délai d'entrée, déclenchée ; compte à rebours des délais, auteur, dernier événement, bandeau de rodage.
 - **Commandes** : pavé de code. Arrêtée, un bouton par mode actif (le code est facultatif et indique qui met en marche) ; en marche, **Arrêter** (code obligatoire). Si des capteurs ouverts bloquent, une proposition de mise en marche forcée apparaît. La saisie du code est effacée à chaque envoi, et après 30 s d'inactivité.
-- **Capteurs** : Ouvert, Exclu, Injoignable, Pile faible, Fermé. Au panneau, **seuls les administrateurs** peuvent exclure ou réintégrer un capteur et lancer l'**essai de sirène**. Mettre en marche ou arrêter depuis le panneau demande le **droit de contrôle** sur l'entité du panneau d'alarme : un compte en lecture seule est refusé (son code n'est pas examiné).
+- **Capteurs** : niveau de pile de chaque capteur (en orange et suivi de « faible » sous le seuil, « — » sans pile), puis Ouvert, Exclu, Injoignable, Fermé. Au panneau, **seuls les administrateurs** peuvent exclure ou réintégrer un capteur et lancer l'**essai de sirène**. Mettre en marche ou arrêter depuis le panneau demande le **droit de contrôle** sur l'entité du panneau d'alarme : un compte en lecture seule est refusé (son code n'est pas examiné).
+- **Télécommandes et claviers** : une carte sous les capteurs, avec le nom et le niveau de pile de chaque appareil (en orange et suivi de « faible » sous le seuil, « — » sans pile) ; elle n'apparaît que s'il y en a.
 - **Journal** des 100 dernières entrées, filtrable par type (marche et arrêt, alertes, capteurs, codes, sirène, maintenance, système). Les entrées masquées (contrainte) n'y figurent jamais.
 
 Un « Centrale indisponible » qui dure une fraction de seconde pendant un rechargement de l'intégration est normal ; le panneau se reconnecte seul toutes les 10 s si la centrale est déchargée.

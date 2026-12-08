@@ -46,7 +46,8 @@ const STYLE = `
     border-bottom: 1px solid var(--divider-color); font-size: 20px; }
   main { max-width: 1100px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
   .colonnes { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
-  .colonnes > .carte { flex: 1 1 380px; }
+  .colonnes > .carte, .colonnes > .colonne { flex: 1 1 380px; }
+  .colonne { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
   .carte { background: var(--card-background-color); border: 1px solid var(--divider-color);
     border-radius: var(--ha-card-border-radius, 12px); padding: 20px; min-width: 0; }
   h2 { margin: 0 0 12px; font-size: 16px; font-weight: 500; }
@@ -402,7 +403,10 @@ class AlarmManagementPanel extends HTMLElement {
         ${this._rendreEtat(this._etat)}
         <div class="colonnes">
           ${this._rendreCommandes(this._etat)}
-          ${this._rendreCapteurs(this._etat)}
+          <div class="colonne">
+            ${this._rendreCapteurs(this._etat)}
+            ${this._rendreTelecommandes(this._etat)}
+          </div>
         </div>
         <section class="carte" aria-labelledby="titre-journal">
           <div class="entete-carte">
@@ -499,7 +503,6 @@ class AlarmManagementPanel extends HTMLElement {
     const ouverts = new Set(e.capteurs_ouverts || []);
     const exclus = new Set(e.capteurs_exclus || []);
     const injoignables = new Set(e.capteurs_injoignables || []);
-    const piles = new Set(e.piles_faibles || []);
     const admin = this._estAdmin();
     const occupe = this._occupe ? ' disabled' : '';
     const lignes = Object.entries(e.capteurs || {}).map(([ident, nom]) => {
@@ -507,19 +510,41 @@ class AlarmManagementPanel extends HTMLElement {
       if (ouverts.has(ident)) marques.push('<span class="marque m-ouvert">Ouvert</span>');
       if (exclus.has(ident)) marques.push('<span class="marque m-exclu">Exclu</span>');
       if (injoignables.has(ident)) marques.push('<span class="marque m-injoignable">Injoignable</span>');
-      if (piles.has(ident)) marques.push('<span class="marque m-pile">Pile faible</span>');
       if (!marques.length) marques.push('<span class="marque m-ferme">Fermé</span>');
       const bouton = admin
         ? (exclus.has(ident)
           ? `<button type="button" class="petit" data-action="reintegrer" data-valeur="${esc(ident)}"${occupe}>Réintégrer</button>`
           : `<button type="button" class="petit" data-action="exclure" data-valeur="${esc(ident)}"${occupe}>Exclure</button>`)
         : '';
-      return `<li><span class="nom">${esc(nom)}</span>${marques.join('')}${bouton}</li>`;
+      return `<li><span class="nom">${esc(nom)}</span>${this._pile(ident, e)}${marques.join('')}${bouton}</li>`;
     });
     return `
       <section class="carte" aria-labelledby="titre-capteurs">
         <h2 id="titre-capteurs">Capteurs</h2>
         ${lignes.length ? `<ul class="capteurs">${lignes.join('')}</ul>` : '<p class="muet">Aucun capteur configuré.</p>'}
+      </section>`;
+  }
+
+  _pile(ident, e) {
+    const pile = (e.piles || {})[ident];
+    if (!pile) return '<span class="marque m-ferme" title="Pile : non suivie" aria-label="Pile : non suivie">—</span>';
+    const niveau = typeof pile.niveau === 'number' && Number.isFinite(pile.niveau) ? Math.round(pile.niveau) : null;
+    // « faible » écrit en toutes lettres : l'orange seul ne suffit pas (lecteurs d'écran, daltonisme).
+    const texte = niveau !== null ? `🔋 ${niveau} %${pile.faible ? ' · faible' : ''}` : (pile.faible ? 'Faible' : 'OK');
+    const libelle = niveau !== null
+      ? `Pile${pile.faible ? ' faible' : ''} : ${niveau} %`
+      : `Pile : ${pile.faible ? 'faible' : 'OK'}`;
+    return `<span class="marque${pile.faible ? ' m-pile' : ''}" title="${esc(libelle)}" aria-label="${esc(libelle)}">${esc(texte)}</span>`;
+  }
+
+  _rendreTelecommandes(e) {
+    const appareils = Object.entries(e.telecommandes || {});
+    if (!appareils.length) return '';
+    const lignes = appareils.map(([ident, nom]) => `<li><span class="nom">${esc(nom)}</span>${this._pile(ident, e)}</li>`);
+    return `
+      <section class="carte" aria-labelledby="titre-telecommandes">
+        <h2 id="titre-telecommandes">Télécommandes et claviers</h2>
+        <ul class="capteurs">${lignes.join('')}</ul>
       </section>`;
   }
 

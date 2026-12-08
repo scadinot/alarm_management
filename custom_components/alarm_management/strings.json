@@ -187,7 +187,8 @@
     "telecommande": {
       "entry_type": "Remote",
       "initiate_flow": {
-        "user": "Add a remote"
+        "user": "Add a remote",
+        "reconfigure": "Edit the remote"
       },
       "step": {
         "user": {
@@ -198,10 +199,40 @@
             "entite_event": "Event entity",
             "ieee": "Zigbee IEEE address",
             "arret_autorise": "Disarm allowed",
-            "ancienne_centrale": "Old alarm panel (break-in only)"
+            "ancienne_centrale": "Old alarm panel (break-in only)",
+            "entite_pile": "Battery entity"
           },
           "data_description": {
-            "arret_autorise": "Owning the remote is enough to disarm, without a code."
+            "arret_autorise": "Owning the remote is enough to disarm, without a code.",
+            "entite_pile": "Empty = the same device's battery, if it has one."
+          },
+          "sections": {
+            "actions": {
+              "name": "Buttons",
+              "description": "Event type or ZHA command of each button; empty = none.",
+              "data": {
+                "armed_away": "Arm away",
+                "armed_night": "Arm night",
+                "disarm": "Disarm",
+                "panic": "Panic"
+              }
+            }
+          }
+        },
+        "reconfigure": {
+          "title": "Remote",
+          "data": {
+            "nom": "Name",
+            "source": "Source",
+            "entite_event": "Event entity",
+            "ieee": "Zigbee IEEE address",
+            "arret_autorise": "Disarm allowed",
+            "ancienne_centrale": "Old alarm panel (break-in only)",
+            "entite_pile": "Battery entity"
+          },
+          "data_description": {
+            "arret_autorise": "Owning the remote is enough to disarm, without a code.",
+            "entite_pile": "Empty = no battery tracking."
           },
           "sections": {
             "actions": {
@@ -221,12 +252,16 @@
         "nom_requis": "Enter a name.",
         "entite_event_requise": "Choose the event entity.",
         "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits."
+      },
+      "abort": {
+        "reconfigure_successful": "Changes saved."
       }
     },
     "clavier": {
       "entry_type": "Keypad",
       "initiate_flow": {
-        "user": "Add a keypad"
+        "user": "Add a keypad",
+        "reconfigure": "Edit the keypad"
       },
       "step": {
         "user": {
@@ -235,10 +270,26 @@
             "nom": "Name",
             "ieee": "Zigbee IEEE address",
             "entite_zha": "ZHA alarm panel of the keypad",
-            "code_maitre_zha": "ZHA master code"
+            "code_maitre_zha": "ZHA master code",
+            "entite_pile": "Battery entity"
           },
           "data_description": {
-            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code."
+            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Empty when editing = current code kept.",
+            "entite_pile": "Empty = the same device's battery, if it has one."
+          }
+        },
+        "reconfigure": {
+          "title": "Zigbee keypad",
+          "data": {
+            "nom": "Name",
+            "ieee": "Zigbee IEEE address",
+            "entite_zha": "ZHA alarm panel of the keypad",
+            "code_maitre_zha": "ZHA master code",
+            "entite_pile": "Battery entity"
+          },
+          "data_description": {
+            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Empty when editing = current code kept.",
+            "entite_pile": "Empty = no battery tracking."
           }
         }
       },
@@ -246,6 +297,9 @@
         "nom_requis": "Enter a name.",
         "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits.",
         "code_deja_utilise": "This code belongs to a person: choose another master code."
+      },
+      "abort": {
+        "reconfigure_successful": "Changes saved."
       }
     }
   },

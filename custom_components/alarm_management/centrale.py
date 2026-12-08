@@ -166,6 +166,19 @@ def _capteurs(entry: ConfigEntry) -> tuple[dict[str, Capteur], dict[str, str], d
     return capteurs, entites, piles
 
 
+def _appareils(entry: ConfigEntry) -> tuple[dict[str, str], dict[str, str]]:
+    """Télécommandes et claviers : noms et entités de pile, par sous-entrée."""
+    noms: dict[str, str] = {}
+    piles: dict[str, str] = {}
+    for sous in entry.subentries.values():
+        if sous.subentry_type not in (SOUS_ENTREE_TELECOMMANDE, SOUS_ENTREE_CLAVIER):
+            continue
+        noms[sous.subentry_id] = sous.title
+        if pile := sous.data.get(CONF_ENTITE_PILE):
+            piles[sous.subentry_id] = pile
+    return noms, piles
+
+
 def _personnes(entry: ConfigEntry) -> list[Personne]:
     return [
         Personne(
@@ -192,6 +205,8 @@ class Centrale:
         options = entry.options
         self._reglages = Reglages.depuis_options(options)
         self._capteurs, self._entites, self.entites_piles = _capteurs(entry)
+        self._noms_appareils, piles_appareils = _appareils(entry)
+        self.entites_piles = {**self.entites_piles, **piles_appareils}
         self._personnes = _personnes(entry)
         self.seuil_pile = float(options[CONF_SEUIL_PILE])
         self._machine = Machine(self._reglages, self._capteurs)
@@ -538,7 +553,9 @@ class Centrale:
                 for i, e in m.etats.items()
                 if e in (EtatCapteur.INJOIGNABLE, EtatCapteur.INCONNU)
             ),
+            "telecommandes": dict(sorted(self._noms_appareils.items())),
             "piles_faibles": self._piles.instantane(),
+            "piles": self._piles.niveaux(),
             "dernier_evenement": None
             if self._dernier_evenement is None
             else dict(self._dernier_evenement),
@@ -558,17 +575,29 @@ class Centrale:
 
     # ------------------------------------------------------------- piles
 
+    def nom_appareil(self, ident: str) -> str:
+        """Titre de la sous-entrée : capteur, télécommande ou clavier."""
+        if (capteur := self._capteurs.get(ident)) is not None:
+            return capteur.nom
+        return self._noms_appareils[ident]
+
+    @callback
+    def pile_mise_a_jour(self) -> None:
+        """Un niveau de pile a changé sans franchir le seuil : notifie, sans persister."""
+        if not self._verrou.locked():  # sinon, la section en cours s'en charge
+            self._notifier()
+
     @callback
     def signaler_pile(self, ident: str, niveau: float | None, *, faible: bool) -> None:
         """Appelé par ``SuiviPiles`` à chaque franchissement du seuil."""
         if faible:
-            nom = self._capteurs[ident].nom
+            nom = self.nom_appareil(ident)
             texte = "faible" if niveau is None else f"faible ({niveau:g} %)"
             message = f"Pile {texte} : {nom}"
             horodatage = self._journaliser(J_MAINTENANCE, message, capteur=ident)
             self._emettre(
                 EV_BATTERY_LOW,
-                {"capteur": ident, "nom": nom, "niveau": niveau},
+                {"capteur": ident, "appareil": ident, "nom": nom, "niveau": niveau},
                 message,
                 horodatage,
             )

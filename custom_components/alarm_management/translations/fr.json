@@ -187,7 +187,8 @@
     "telecommande": {
       "entry_type": "Télécommande",
       "initiate_flow": {
-        "user": "Ajouter une télécommande"
+        "user": "Ajouter une télécommande",
+        "reconfigure": "Modifier la télécommande"
       },
       "step": {
         "user": {
@@ -198,10 +199,40 @@
             "entite_event": "Entité event",
             "ieee": "Adresse IEEE Zigbee",
             "arret_autorise": "Arrêt autorisé",
-            "ancienne_centrale": "Ancienne centrale (rodage seulement)"
+            "ancienne_centrale": "Ancienne centrale (rodage seulement)",
+            "entite_pile": "Entité de pile"
           },
           "data_description": {
-            "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code."
+            "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code.",
+            "entite_pile": "Vide = pile du même appareil, s'il y en a une."
+          },
+          "sections": {
+            "actions": {
+              "name": "Boutons",
+              "description": "Type d'événement ou commande ZHA de chaque bouton ; vide = aucune.",
+              "data": {
+                "armed_away": "Marche Absent",
+                "armed_night": "Marche Nuit",
+                "disarm": "Arrêt",
+                "panic": "Panique"
+              }
+            }
+          }
+        },
+        "reconfigure": {
+          "title": "Télécommande",
+          "data": {
+            "nom": "Nom",
+            "source": "Source",
+            "entite_event": "Entité event",
+            "ieee": "Adresse IEEE Zigbee",
+            "arret_autorise": "Arrêt autorisé",
+            "ancienne_centrale": "Ancienne centrale (rodage seulement)",
+            "entite_pile": "Entité de pile"
+          },
+          "data_description": {
+            "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code.",
+            "entite_pile": "Vide = pas de suivi de pile."
           },
           "sections": {
             "actions": {
@@ -221,12 +252,16 @@
         "nom_requis": "Saisir un nom.",
         "entite_event_requise": "Choisir l'entité event.",
         "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux."
+      },
+      "abort": {
+        "reconfigure_successful": "Modifications enregistrées."
       }
     },
     "clavier": {
       "entry_type": "Clavier",
       "initiate_flow": {
-        "user": "Ajouter un clavier"
+        "user": "Ajouter un clavier",
+        "reconfigure": "Modifier le clavier"
       },
       "step": {
         "user": {
@@ -235,10 +270,26 @@
             "nom": "Nom",
             "ieee": "Adresse IEEE Zigbee",
             "entite_zha": "Panneau d'alarme ZHA du clavier",
-            "code_maitre_zha": "Code maître de ZHA"
+            "code_maitre_zha": "Code maître de ZHA",
+            "entite_pile": "Entité de pile"
           },
           "data_description": {
-            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne."
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Vide à la modification = code actuel conservé.",
+            "entite_pile": "Vide = pile du même appareil, s'il y en a une."
+          }
+        },
+        "reconfigure": {
+          "title": "Clavier Zigbee",
+          "data": {
+            "nom": "Nom",
+            "ieee": "Adresse IEEE Zigbee",
+            "entite_zha": "Panneau d'alarme ZHA du clavier",
+            "code_maitre_zha": "Code maître de ZHA",
+            "entite_pile": "Entité de pile"
+          },
+          "data_description": {
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Vide à la modification = code actuel conservé.",
+            "entite_pile": "Vide = pas de suivi de pile."
           }
         }
       },
@@ -246,6 +297,9 @@
         "nom_requis": "Saisir un nom.",
         "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux.",
         "code_deja_utilise": "Ce code est celui d'une personne : choisissez un autre code maître."
+      },
+      "abort": {
+        "reconfigure_successful": "Modifications enregistrées."
       }
     }
   },

@@ -12,7 +12,7 @@ def test_manifest():
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
     assert data["domain"] == "alarm_management"
     assert data["name"] == "Alarm Management"
-    assert data["version"] == "0.1.0"
+    assert data["version"] == "0.1.1"
     assert data["single_config_entry"] is True and data["config_flow"] is True
     assert data["requirements"] == []
     assert {"http", "frontend", "panel_custom", "websocket_api"} <= set(data["dependencies"])

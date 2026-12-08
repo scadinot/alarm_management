@@ -1,7 +1,8 @@
 """Capteurs : normalisation des états HA et suivi des piles (spec § 5.3)."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import math
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import (
@@ -86,11 +87,13 @@ def _pile_faible(state: State | None, seuil: float) -> tuple[bool, float | None]
         niveau = float(state.state)
     except ValueError:
         return None
+    if not math.isfinite(niveau):  # nan / inf : illisible, et pas du JSON valide
+        return None
     return niveau < seuil, niveau
 
 
 class SuiviPiles:
-    """Piles des capteurs : signal une fois par passage sous le seuil.
+    """Piles des appareils (capteurs, télécommandes, claviers) : signal une fois par passage sous le seuil.
 
     L'ensemble des piles déjà faibles est persisté avec l'état de la centrale :
     un rechargement ou un redémarrage ne répète pas le signal.
@@ -100,11 +103,23 @@ class SuiviPiles:
         self._hass = hass
         self._centrale = centrale
         self._faibles: set[str] = set()
+        self._niveaux: dict[str, float | None] = {}
         self._arret: CALLBACK_TYPE | None = None
 
     def instantane(self) -> list[str]:
-        """Capteurs dont la pile est faible (JSON pur)."""
+        """Appareils dont la pile est faible (JSON pur)."""
         return sorted(self._faibles)
+
+    def niveaux(self) -> dict[str, dict[str, Any]]:
+        """Dernier niveau lu de chaque appareil dont la pile a été lue (JSON pur)."""
+        niveaux = {
+            i: {"niveau": n, "faible": i in self._faibles}
+            for i, n in self._niveaux.items()
+        }
+        # Pile faible restaurée dont l'entité est illisible : « faible » sans niveau.
+        for ident in self._faibles - niveaux.keys():
+            niveaux[ident] = {"niveau": None, "faible": True}
+        return dict(sorted(niveaux.items()))
 
     def restaurer(self, donnees: object) -> None:
         """Reprend l'instantané ; ignore ce qui n'est pas une liste de capteurs connus
@@ -142,9 +157,13 @@ class SuiviPiles:
         if lu is None:
             return
         faible, niveau = lu
+        change = ident not in self._niveaux or self._niveaux[ident] != niveau
+        self._niveaux[ident] = niveau
         if faible and ident not in self._faibles:
             self._faibles.add(ident)
             self._centrale.signaler_pile(ident, niveau, faible=True)
         elif not faible and ident in self._faibles:
             self._faibles.discard(ident)
             self._centrale.signaler_pile(ident, niveau, faible=False)
+        elif change:  # le franchissement notifie déjà via ``signaler_pile``
+            self._centrale.pile_mise_a_jour()
