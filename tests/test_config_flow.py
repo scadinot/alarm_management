@@ -333,6 +333,25 @@ async def test_personne_reconfigure_nouveau_code(hass, entree):
         hass, entree, personne_a, {"nom": "A", "contrainte": CODE_A}
     )
     assert result["errors"] == {"contrainte": "contrainte_egale_code"}
+    # Code et contrainte échangés dans la même saisie : l'état final est valide.
+    _, result = await _reconfigurer(
+        hass,
+        entree,
+        personne_a,
+        {"nom": "A", "code": CONTRAINTE_A, "contrainte": CODE_A},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    personne_a = entree.subentries[personne_a.subentry_id]
+    assert verifier(CONTRAINTE_A, personne_a.data["code"])
+    assert verifier(CODE_A, personne_a.data["contrainte"])
+    _, result = await _reconfigurer(
+        hass,
+        entree,
+        personne_a,
+        {"nom": "A", "code": CODE_A, "contrainte": CONTRAINTE_A},
+    )
+    assert result["type"] is FlowResultType.ABORT
     # Suppression du code sous contrainte.
     _, result = await _reconfigurer(
         hass, entree, personne_a, {"nom": "A", "supprimer_contrainte": True}
@@ -629,3 +648,32 @@ async def test_clavier_cree(hass, entree):
     }
     result = await _sous_entree(hass, entree, "clavier", {"nom": "X", "ieee": "zz"})
     assert result["errors"] == {"ieee": "ieee_invalide"}
+
+
+async def test_formulaires_serialisables(hass, entree):
+    """Chaque formulaire se sérialise comme pour l'interface (sections comprises)."""
+    import probatio
+    from homeassistant.helpers import config_validation as cv
+
+    entree.add_to_hass(hass)
+    hass.states.async_set("binary_sensor.salon", "off", {"device_class": "motion"})
+    formulaires = [
+        await hass.config_entries.options.async_init(entree.entry_id),
+    ]
+    for type_ in ("personne", "capteur", "telecommande", "clavier"):
+        formulaires.append(
+            await hass.config_entries.subentries.async_init(
+                (entree.entry_id, type_), context={"source": "user"}
+            )
+        )
+    formulaires.append(
+        await hass.config_entries.subentries.async_configure(
+            formulaires[2]["flow_id"], {"entite": "binary_sensor.salon", "type": "porte"}
+        )
+    )
+    for formulaire in formulaires:
+        assert formulaire["type"] is FlowResultType.FORM
+        champs = probatio.to_field_list(
+            formulaire["data_schema"], custom_serializer=cv.custom_serializer
+        )
+        assert champs

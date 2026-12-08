@@ -137,9 +137,14 @@ def _controler_et_hacher(
     erreurs: dict[str, str] = {}
     if code and contrainte and code == contrainte:
         erreurs[CONF_CONTRAINTE] = "contrainte_egale_code"
-    elif code and contrainte_conservee and verifier(code, contrainte_conservee):
+    elif (
+        code
+        and not contrainte
+        and contrainte_conservee
+        and verifier(code, contrainte_conservee)
+    ):
         erreurs[CONF_CONTRAINTE] = "contrainte_egale_code"
-    elif contrainte and code_conserve and verifier(contrainte, code_conserve):
+    elif contrainte and not code and code_conserve and verifier(contrainte, code_conserve):
         erreurs[CONF_CONTRAINTE] = "contrainte_egale_code"
     for champ, valeur in ((CONF_CODE, code), (CONF_CONTRAINTE, contrainte)):
         if champ in erreurs or not valeur:
