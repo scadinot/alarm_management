@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
 from custom_components.alarm_management.const import DOMAIN, OPTIONS_PAR_DEFAUT
+from custom_components.alarm_management.machine import Mode
 from test_centrale import (
     BAIE,
     CODE_A,
@@ -332,6 +333,97 @@ async def test_ws_exclure_refuse_non_admin(
     assert entree.runtime_data.etat_public()["capteurs_exclus"] == ["baie"]
     reponse = await admin.envoyer("exclure", capteur="inconnu", exclure=True)
     assert reponse["error"]["code"] == "capteur_inconnu"
+
+
+async def jeton_utilisateur(hass, local_auth) -> str:
+    """Jeton d'un utilisateur ordinaire (groupe ``system-users``, non admin)."""
+    from homeassistant.auth.const import GROUP_ID_USER
+    from homeassistant.auth.models import Credentials
+    from pytest_homeassistant_custom_component.common import CLIENT_ID, MockUser
+
+    groupe = await hass.auth.async_get_group(GROUP_ID_USER)
+    utilisateur = MockUser(groups=[groupe]).add_to_hass(hass)
+    assert not utilisateur.is_admin
+    utilisateur.credentials.append(
+        Credentials(
+            id="identifiant-utilisateur",
+            auth_provider_type="homeassistant",
+            auth_provider_id=None,
+            data={"username": "utilisateur"},
+            is_new=False,
+        )
+    )
+    jeton = await hass.auth.async_create_refresh_token(
+        utilisateur, CLIENT_ID, credential=utilisateur.credentials[0]
+    )
+    return hass.auth.async_create_access_token(jeton)
+
+
+async def test_ws_armer_desarmer_refuses_en_lecture_seule(
+    hass, freezer, hass_ws_client, hass_read_only_access_token, caplog
+):
+    """Copilot 4841974313 : un compte sans droit de contrôle sur le panneau
+    d'alarme ne peut ni armer (même en forçant) ni désarmer, même avec le bon
+    code ; le code n'est alors pas examiné (aucun essai compté ni journalisé)."""
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    lecteur = await ouvrir(hass, hass_ws_client, hass_read_only_access_token)
+    for donnees in ({}, {"forcer": True}, {"code": CODE_A}):
+        reponse = await lecteur.envoyer("armer", mode="armed_night", **donnees)
+        assert not reponse["success"]
+        assert reponse["error"]["code"] == "unauthorized"
+        assert reponse["error"]["message"] == (
+            "Votre compte n'a pas le droit de commander l'alarme."
+        )
+    assert centrale.etat_public()["etat"] == "disarmed"
+
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="test")
+    for code in (CODE_A, CODE_FAUX):
+        reponse = await lecteur.envoyer("desarmer", code=code)
+        assert reponse["error"]["code"] == "unauthorized"
+    assert centrale.etat_public()["etat"] == "armed_night"
+    assert centrale.journal.lire(types={"code"}) == []
+    assert CODE_A not in journalise(caplog)
+
+
+async def test_ws_armer_desarmer_acceptes_pour_un_utilisateur(
+    hass, freezer, hass_ws_client, local_auth
+):
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    client = await ouvrir(hass, hass_ws_client, await jeton_utilisateur(hass, local_auth))
+    assert (await client.envoyer("armer", mode="armed_night"))["success"]
+    assert entree.runtime_data.etat_public()["etat"] == "armed_night"
+    assert (await client.envoyer("desarmer", code=CODE_A))["success"]
+    assert entree.runtime_data.etat_public()["etat"] == "disarmed"
+
+
+async def test_ws_panneau_introuvable_refuse_sauf_admin(
+    hass, freezer, hass_ws_client, local_auth
+):
+    """Entité du panneau absente du registre : un utilisateur est refusé, un
+    administrateur passe toujours."""
+    from homeassistant.helpers import entity_registry as er
+
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    registre = er.async_get(hass)
+    panneau = registre.async_get_entity_id(
+        "alarm_control_panel", DOMAIN, f"{entree.entry_id}_alarme"
+    )
+    assert panneau is not None
+    registre.async_remove(panneau)
+    await hass.async_block_till_done()
+
+    client = await ouvrir(hass, hass_ws_client, await jeton_utilisateur(hass, local_auth))
+    reponse = await client.envoyer("armer", mode="armed_night")
+    assert reponse["error"]["code"] == "unauthorized"
+    assert entree.runtime_data.etat_public()["etat"] == "disarmed"
+
+    admin = await ouvrir(hass, hass_ws_client)
+    assert (await admin.envoyer("armer", mode="armed_night"))["success"]
+    assert (await admin.envoyer("desarmer", code=CODE_A))["success"]
 
 
 async def test_ws_essai_sirene(hass, freezer, hass_ws_client):

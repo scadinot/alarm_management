@@ -3,15 +3,20 @@
 Toutes les commandes du panneau ont la source unique ``panneau``. Aucune
 réponse ni trace ne contient de code ; l'état envoyé est celui
 d'``etat_public`` et le journal n'a jamais d'entrée masquée (spec § 5.4).
+
+``armer`` et ``desarmer`` demandent en plus le droit de contrôle Home Assistant
+sur le panneau d'alarme de l'intégration (un administrateur l'a toujours).
 """
 from __future__ import annotations
 
 from typing import Any
 
 import voluptuous as vol
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 
 from .centrale import Centrale
 from .const import CONF_ACTIF, CONF_MODES, DOMAIN
@@ -26,6 +31,7 @@ CAPTEURS_OUVERTS = "capteurs_ouverts"
 ESSAI_REFUSE = "essai_refuse"
 CAPTEUR_INCONNU = "capteur_inconnu"
 REFUS = "refus"
+NON_AUTORISE = websocket_api.ERR_UNAUTHORIZED  # « unauthorized », code de HA
 
 # Messages des refus : jamais de code, seulement la raison.
 MESSAGES = {
@@ -38,6 +44,7 @@ MESSAGES = {
     ESSAI_REFUSE: "Essai refusé : une vraie sirène est en cours.",
     CAPTEUR_INCONNU: "Capteur inconnu.",
     PAS_DE_CENTRALE: "Alarm Management n'est pas chargé.",
+    NON_AUTORISE: "Votre compte n'a pas le droit de commander l'alarme.",
     REFUS: "Commande refusée.",
 }
 
@@ -76,6 +83,26 @@ def _ligne(entree: Entree) -> dict[str, Any]:
         "par": entree.par,
         "capteur": entree.capteur,
     }
+
+
+def _peut_commander(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, entree: ConfigEntry
+) -> bool:
+    """Droit de contrôle de l'utilisateur sur le panneau d'alarme de l'entrée.
+
+    Un administrateur passe toujours ; sinon il faut ``POLICY_CONTROL`` sur
+    l'entité ``alarm_control_panel`` de l'intégration (refus si elle est
+    introuvable). Le code, quand il est demandé, ne fait que compléter ce droit.
+    """
+    utilisateur = connection.user
+    if utilisateur.is_admin:
+        return True
+    entite = er.async_get(hass).async_get_entity_id(
+        "alarm_control_panel", DOMAIN, f"{entree.entry_id}_alarme"
+    )
+    return entite is not None and utilisateur.permissions.check_entity(
+        entite, POLICY_CONTROL
+    )
 
 
 def _erreur(connection: websocket_api.ActiveConnection, ident: int, raison: str) -> None:
@@ -200,6 +227,9 @@ async def ws_armer(
     if (entree := _entree(hass)) is None:
         _erreur(connection, msg["id"], PAS_DE_CENTRALE)
         return
+    if not _peut_commander(hass, connection, entree):
+        _erreur(connection, msg["id"], NON_AUTORISE)
+        return
     centrale = entree.runtime_data
     if await centrale.async_armer(
         Mode(msg["mode"]),
@@ -219,9 +249,12 @@ async def ws_armer(
 async def ws_desarmer(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Arrêt avec code."""
+    """Arrêt avec code (en plus du droit de contrôle)."""
     if (entree := _entree(hass)) is None:
         _erreur(connection, msg["id"], PAS_DE_CENTRALE)
+        return
+    if not _peut_commander(hass, connection, entree):
+        _erreur(connection, msg["id"], NON_AUTORISE)
         return
     centrale = entree.runtime_data
     if await centrale.async_desarmer(code=msg["code"], source=SOURCE_PANNEAU):
