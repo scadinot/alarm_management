@@ -659,3 +659,96 @@ def test_supervision_echue_pendant_la_marche_rattrapee():
     assert noms(eff) == ["sensor_fault"] and m.etat is Etat.MISE_EN_MARCHE
     eff = m.tic(930.0)
     assert noms(eff) == ["armed", "pending"] and m.etat is Etat.EN_ATTENTE
+
+
+# ------------------------------------------------------ exclusion manuelle
+
+
+def test_exclusion_manuelle_gardee_a_la_marche_jusqu_a_l_arret():
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.capteur("baie", O, 0.0)
+    assert m.exclure("baie", True, 1.0) == []
+    # Exclue, la fenêtre ouverte n'empêche plus la marche et reste exclue.
+    assert m.pret(Mode.NUIT) == []
+    eff = m.armer(Mode.NUIT, 2.0)
+    assert m.etat is Etat.NUIT
+    assert evenement(eff, "armed").donnees["exclus"] == ["baie"]
+    m.capteur("baie", F, 3.0)
+    assert m.capteur("baie", O, 4.0) == [] and m.etat is Etat.NUIT
+    m.desarmer(5.0)
+    assert m.exclus == set()
+
+
+def test_exclusion_manuelle_en_marche_ignore_le_capteur():
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.capteur("baie", F, 0.0)
+    m.armer(Mode.NUIT, 1.0)
+    m.exclure("baie", True, 2.0)
+    assert m.capteur("baie", O, 3.0) == [] and m.etat is Etat.NUIT
+
+
+def test_reintegration_en_marche_d_un_capteur_ouvert_active():
+    m = machine(capteur("baie", TypeCapteur.FENETRE), capteur("porte", TypeCapteur.PORTE))
+    m.armer(Mode.NUIT, 0.0)
+    m.exclure("baie", True, 1.0)
+    m.exclure("porte", True, 1.0)
+    m.capteur("baie", O, 2.0)
+    m.capteur("porte", O, 2.0)
+    eff = m.exclure("porte", False, 3.0)
+    assert noms(eff) == ["pending"] and m.etat is Etat.EN_ATTENTE
+    eff = m.exclure("baie", False, 4.0)
+    assert Sirene(True, 180) in eff and m.etat is Etat.DECLENCHEE
+
+
+def test_reintegration_capteur_ferme_ou_arretee_sans_effet():
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.armer(Mode.NUIT, 0.0)
+    m.exclure("baie", True, 1.0)
+    assert m.exclure("baie", False, 2.0) == [] and "baie" not in m.exclus
+    m.desarmer(3.0)
+    m.capteur("baie", O, 4.0)
+    m.exclure("baie", True, 5.0)
+    assert m.exclure("baie", False, 6.0) == [] and m.etat is Etat.ARRETEE
+
+
+def test_reintegration_pendant_la_marche_reevaluee_a_sa_fin():
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.armer(Mode.ABSENT, 0.0)  # délai de sortie de 60 s
+    m.exclure("baie", True, 1.0)
+    m.capteur("baie", O, 2.0)
+    assert m.exclure("baie", False, 3.0) == [] and m.etat is Etat.MISE_EN_MARCHE
+    assert Sirene(True, 180) in m.tic(60.0)
+
+
+def test_exclusion_capteur_inconnu_ou_toujours_actif():
+    fumee = capteur("fumee", TypeCapteur.ENVIRONNEMENT, incendie=True)
+    m = machine(fumee)
+    assert m.exclure("inconnu", True, 0.0) == [] and m.exclus == set()
+    m.capteur("fumee", O, 1.0)
+    m.desarmer(2.0)  # coupe la sirène incendie
+    m.exclure("fumee", True, 3.0)
+    assert m.exclure("fumee", False, 4.0) == []  # pas de nouvelle alerte
+
+
+def test_reintegration_pendant_la_stabilisation_sans_decision():
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.armer(Mode.NUIT, 0.0)
+    m.exclure("baie", True, 1.0)
+    m.capteur("baie", F, 2.0)  # ouverte ensuite, pendant l'arrêt de HA
+    m2 = Machine.restaurer(m.instantane(), R, m.capteurs, 10.0)
+    m2.demarrer(10.0, {"baie": O}, fin=40.0)
+    assert m2.exclure("baie", False, 11.0) == [] and m2.etat is Etat.NUIT
+    assert Sirene(True, 180) in m2.tic(40.0)
+
+
+def test_sirene_en_cours():
+    m = machine(capteur("baie", TypeCapteur.FENETRE),
+                capteur("fumee", TypeCapteur.ENVIRONNEMENT, incendie=True))
+    assert not m.sirene_en_cours
+    m.armer(Mode.NUIT, 0.0)
+    m.capteur("baie", O, 1.0)
+    assert m.sirene_en_cours
+    m.desarmer(2.0)
+    assert not m.sirene_en_cours
+    m.capteur("fumee", O, 3.0)
+    assert m.sirene_en_cours and m.etat is Etat.ARRETEE

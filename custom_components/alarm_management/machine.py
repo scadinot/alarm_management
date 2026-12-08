@@ -486,11 +486,15 @@ class Machine:
         return [Evenement(EV_ARMING, {"mode": mode.value, "delai": delai, "par": par})]
 
     def pret(self, mode: Mode) -> list[str]:
-        """Capteurs ouverts qui empêcheraient la marche dans ``mode`` (vide = prête)."""
+        """Capteurs ouverts qui empêcheraient la marche dans ``mode`` (vide = prête).
+
+        Un capteur exclu à la main n'empêche pas la marche.
+        """
         return sorted(
             c.ident
             for c in self._surveilles(mode)
             if self._ouvert(c.ident)
+            and c.ident not in self.exclus
             and not c.delai_sortie
             and not c.ouvert_permis
             and not c.marche_fermeture
@@ -563,7 +567,7 @@ class Machine:
 
         Un arrêt coupe toute sirène en cours, incendie compris.
         """
-        sirene_en_cours = self.etat is Etat.DECLENCHEE or self._fin_incendie is not None
+        sirene_en_cours = self.sirene_en_cours
         self.etat = Etat.ARRETEE
         self.mode = None
         self.echeance = None
@@ -583,6 +587,40 @@ class Machine:
         if contrainte:
             effets.append(Evenement(EV_DURESS, {"par": par}))
         return effets
+
+    @property
+    def sirene_en_cours(self) -> bool:
+        """Vrai si une cause de sirène court (déclenchement, panique, incendie)."""
+        return self.etat is Etat.DECLENCHEE or self._fin_incendie is not None
+
+    # --------------------------------------------------------------- exclusion
+
+    def exclure(self, ident: str, exclure: bool, maintenant: float) -> list[Effet]:
+        """Exclusion manuelle d'un capteur, dans tout état, gardée jusqu'à l'arrêt.
+
+        Réintégrer, en marche, un capteur surveillé encore actif suit les
+        règles normales d'activation (attente, déclenchement, panique) ; pendant
+        la mise en marche, la fin de la marche le réévalue ; pendant la
+        stabilisation, la réévaluation de fin s'en charge. Un capteur toujours
+        actif n'est pas réévalué (pas de nouvelle alerte technique).
+        """
+        c = self.capteurs.get(ident)
+        if c is None:
+            return []
+        if exclure:
+            self.exclus.add(ident)
+            return []
+        if ident not in self.exclus:
+            return []
+        self.exclus.discard(ident)
+        if (
+            self._fin_stabilisation is not None
+            or c.toujours_actif
+            or self.etat in (Etat.ARRETEE, Etat.MISE_EN_MARCHE)
+            or not self._ouvert(ident)
+        ):
+            return []
+        return self._activation(c, maintenant)
 
     # ----------------------------------------------------------------- panique
 
