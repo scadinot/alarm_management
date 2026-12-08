@@ -321,8 +321,9 @@ class Machine:
         Un mode armé est restauré ; une mise en marche reprend son délai de
         sortie en entier ; une attente devient un déclenchement (sirène et
         événement émis par ``demarrer``) ; un déclenchement ou une panique
-        gardent leur échéance, traitée à la fin de la stabilisation si elle est
-        passée. Un capteur disparu de la configuration est ignoré partout.
+        gardent leur échéance (une échéance passée est traitée par ``demarrer``
+        pour un déclenchement, à la fin de la stabilisation pour une panique).
+        Un capteur disparu de la configuration est ignoré partout.
         """
         m = cls(reglages, capteurs)
 
@@ -366,22 +367,33 @@ class Machine:
     ) -> list[Effet]:
         """Démarrage : stabilisation jusqu'à ``fin`` (spec § 5.11).
 
-        Enregistre l'état des capteurs et relance la sirène d'un déclenchement,
-        d'une panique ou d'un incendie encore en cours. Jusqu'à ``fin`` la
-        machine est gelée : un capteur met à jour son état connu sans rien
-        décider et ``tic`` n'agit pas ; à ``fin``, tous les capteurs sont
-        réévalués, puis les échéances passées sont traitées.
+        Relance la sirène d'un déclenchement, d'une panique ou d'un incendie
+        encore en cours ; un déclenchement dont la sirène a fini pendant l'arrêt
+        revient au mode, avant l'enregistrement des nouveaux états : seuls les
+        capteurs ouverts avant l'arrêt sont exclus. Jusqu'à ``fin`` la machine
+        est gelée : un capteur met à jour son état connu sans rien décider et
+        ``tic`` n'agit pas ; à ``fin``, tous les capteurs sont réévalués, puis
+        les échéances passées sont traitées.
         """
+        if self._attente_interrompue:
+            self._attente_interrompue = False
+            dernier = self.declencheurs[-1] if self.declencheurs else None
+            effets = self._declencher(dernier, maintenant)
+        elif (
+            self.etat is Etat.DECLENCHEE
+            and self._avant_panique is None
+            and self.echeance is not None
+            and maintenant >= self.echeance
+        ):
+            effets = self._rearmer(maintenant)
+        else:
+            relais = self._relais_sirene(maintenant)
+            effets = [] if relais == [Sirene(False)] else relais
         for ident, etat in etats.items():
             if ident in self.capteurs:
                 self._noter(ident, etat)
         self._fin_stabilisation = fin
-        if self._attente_interrompue:
-            self._attente_interrompue = False
-            dernier = self.declencheurs[-1] if self.declencheurs else None
-            return self._declencher(dernier, maintenant)
-        relais = self._relais_sirene(maintenant)
-        return [] if relais == [Sirene(False)] else relais
+        return effets
 
     def _reevaluer(self, maintenant: float) -> list[Effet]:
         """Fin de stabilisation : réévalue tous les capteurs selon leurs règles.

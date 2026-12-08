@@ -187,13 +187,33 @@ def test_restaurer_declenchee_echeance_passee_revient_au_mode():
     m.capteur("fen", O, 10.0)  # sirène jusqu'à 190
     m.capteur("fen", F, 20.0)
     r = redemarrer(m, 1000.0)
-    assert r.demarrer(1000.0, {"fen": F}, fin=1030.0) == []  # pas de sirène
-    assert r.prochaine_echeance() == 1030.0
-    assert r.tic(1029.0) == []
-    eff = r.tic(1030.0)
+    eff = r.demarrer(1000.0, {"fen": F}, fin=1030.0)
     assert eff == [Sirene(False), Evenement("rearmed", {"mode": "armed_away", "exclus": []})]
     assert r.etat is Etat.ABSENT
+    assert r.prochaine_echeance() == 1030.0
+    assert r.tic(1030.0) == []
     verifier_echeance(r, 1030.0)
+
+
+def test_restaurer_declenchee_echeance_passee_porte_forcee_pendant_l_arret():
+    """Le retour au mode n'exclut que les capteurs ouverts avant l'arrêt."""
+    fen = capteur("fen", TypeCapteur.FENETRE)
+    porte = capteur("porte", TypeCapteur.PORTE)
+    vitre = capteur("vitre", TypeCapteur.FENETRE)
+    m = Machine(R, tableau(fen, porte, vitre))
+    m.armer(Mode.ABSENT, 0.0, sans_delai=True)
+    m.capteur("fen", O, 10.0)  # sirène jusqu'à 190
+    m.capteur("vitre", O, 20.0)  # toujours ouverte à l'arrêt
+    r = redemarrer(m, 1000.0)
+    eff = r.demarrer(1000.0, {"fen": F, "porte": O, "vitre": O}, fin=1030.0)
+    assert eff == [
+        Sirene(False),
+        Evenement("rearmed", {"mode": "armed_away", "exclus": ["fen", "vitre"]}),
+    ]
+    eff = r.tic(1030.0)
+    assert eff == [
+        Evenement("pending", {"mode": "armed_away", "delai": 30, "capteur": "porte"})
+    ]
 
 
 def test_restaurer_panique_en_cours_relance_sirene():
