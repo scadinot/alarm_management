@@ -682,46 +682,13 @@ class TelecommandeFlow(ConfigSubentryFlow):
 class ClavierFlow(ConfigSubentryFlow):
     """Clavier Zigbee suivi par ZHA."""
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
+    def _afficher(
+        self,
+        etape: str,
+        suggestions: dict[str, Any] | None,
+        erreurs: dict[str, str],
     ) -> SubentryFlowResult:
-        """Étape unique."""
-        erreurs: dict[str, str] = {}
-        if user_input is not None:
-            if not _texte(user_input.get(CHAMP_NOM)):
-                erreurs[CHAMP_NOM] = "nom_requis"
-            ieee = normaliser_ieee(user_input.get(CONF_IEEE))
-            if ieee is None:
-                erreurs[CONF_IEEE] = "ieee_invalide"
-            maitre = _texte(user_input.get(CONF_CODE_MAITRE_ZHA))
-            if maitre:
-                # Le code maître est ignoré au clavier (Ruling 23) : il ne peut
-                # pas être le code (ou le code sous contrainte) d'une personne.
-                empreintes = [
-                    empreinte
-                    for sous_entree in self._get_entry().subentries.values()
-                    if sous_entree.subentry_type == SOUS_ENTREE_PERSONNE
-                    for empreinte in (
-                        sous_entree.data.get(CONF_CODE),
-                        sous_entree.data.get(CONF_CONTRAINTE),
-                    )
-                    if empreinte
-                ]
-                if empreintes and await self.hass.async_add_executor_job(
-                    _code_utilise, maitre, empreintes
-                ):
-                    erreurs[CONF_CODE_MAITRE_ZHA] = "code_deja_utilise"
-            if not erreurs:
-                return self.async_create_entry(
-                    title=user_input[CHAMP_NOM].strip(),
-                    data={
-                        CONF_IEEE: ieee,
-                        CONF_ENTITE_ZHA: _texte(user_input.get(CONF_ENTITE_ZHA)),
-                        # Code maître de ZHA (pas celui d'une personne) : en clair.
-                        CONF_CODE_MAITRE_ZHA: _texte(user_input.get(CONF_CODE_MAITRE_ZHA))
-                        or "",
-                    },
-                )
+        """Formulaire ; le code maître n'est jamais suggéré (ni renvoyé)."""
         schema = vol.Schema(
             {
                 vol.Required(CHAMP_NOM): _TEXTE,
@@ -729,17 +696,98 @@ class ClavierFlow(ConfigSubentryFlow):
                 vol.Optional(CONF_ENTITE_ZHA): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="alarm_control_panel")
                 ),
+                vol.Optional(CONF_ENTITE_PILE): _selecteur_pile(),
                 vol.Optional(CONF_CODE_MAITRE_ZHA): _SECRET,
             }
         )
         # Jamais de code renvoyé dans le formulaire réaffiché.
-        suggestions = {
+        propres = {
             cle: valeur
-            for cle, valeur in (user_input or {}).items()
+            for cle, valeur in (suggestions or {}).items()
             if cle != CONF_CODE_MAITRE_ZHA
         }
         return self.async_show_form(
-            step_id="user",
-            data_schema=self.add_suggested_values_to_schema(schema, suggestions),
+            step_id=etape,
+            data_schema=self.add_suggested_values_to_schema(schema, propres),
             errors=erreurs,
+        )
+
+    async def _valider(
+        self, saisie: dict[str, Any]
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """Erreurs et données (sans le code maître ni la pile, laissés à l'appelant)."""
+        erreurs: dict[str, str] = {}
+        if not _texte(saisie.get(CHAMP_NOM)):
+            erreurs[CHAMP_NOM] = "nom_requis"
+        ieee = normaliser_ieee(saisie.get(CONF_IEEE))
+        if ieee is None:
+            erreurs[CONF_IEEE] = "ieee_invalide"
+        maitre = _texte(saisie.get(CONF_CODE_MAITRE_ZHA))
+        if maitre:
+            # Le code maître est ignoré au clavier (Ruling 23) : il ne peut
+            # pas être le code (ou le code sous contrainte) d'une personne.
+            empreintes = [
+                empreinte
+                for sous_entree in self._get_entry().subentries.values()
+                if sous_entree.subentry_type == SOUS_ENTREE_PERSONNE
+                for empreinte in (
+                    sous_entree.data.get(CONF_CODE),
+                    sous_entree.data.get(CONF_CONTRAINTE),
+                )
+                if empreinte
+            ]
+            if empreintes and await self.hass.async_add_executor_job(
+                _code_utilise, maitre, empreintes
+            ):
+                erreurs[CONF_CODE_MAITRE_ZHA] = "code_deja_utilise"
+        if erreurs:
+            return erreurs, {}
+        return {}, {
+            CONF_IEEE: ieee,
+            CONF_ENTITE_ZHA: _texte(saisie.get(CONF_ENTITE_ZHA)),
+            # Code maître de ZHA (pas celui d'une personne) : en clair.
+            CONF_CODE_MAITRE_ZHA: maitre or "",
+            CONF_ENTITE_PILE: _texte(saisie.get(CONF_ENTITE_PILE)),
+        }
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Création ; la pile de l'appareil est proposée si le champ est vide."""
+        if user_input is None:
+            return self._afficher("user", None, {})
+        erreurs, donnees = await self._valider(user_input)
+        if erreurs:
+            return self._afficher("user", user_input, erreurs)
+        if donnees[CONF_ENTITE_PILE] is None:
+            donnees[CONF_ENTITE_PILE] = pile_de_l_appareil(
+                self.hass, ieee=donnees[CONF_IEEE]
+            ) or (
+                pile_de_l_appareil(self.hass, entite=donnees[CONF_ENTITE_ZHA])
+                if donnees[CONF_ENTITE_ZHA]
+                else None
+            )
+        return self.async_create_entry(
+            title=user_input[CHAMP_NOM].strip(), data=donnees
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Modification ; code maître vide = gardé, pile vidée = reste vide."""
+        sous_entree = self._get_reconfigure_subentry()
+        if user_input is None:
+            return self._afficher(
+                "reconfigure", {**sous_entree.data, CHAMP_NOM: sous_entree.title}, {}
+            )
+        erreurs, donnees = await self._valider(user_input)
+        if erreurs:
+            return self._afficher("reconfigure", user_input, erreurs)
+        if not donnees[CONF_CODE_MAITRE_ZHA]:
+            donnees[CONF_CODE_MAITRE_ZHA] = sous_entree.data.get(CONF_CODE_MAITRE_ZHA, "")
+        return self.async_update_and_abort(
+            self._get_entry(),
+            sous_entree,
+            title=user_input[CHAMP_NOM].strip(),
+            data=donnees,
         )

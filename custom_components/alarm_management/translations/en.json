@@ -260,7 +260,8 @@
     "clavier": {
       "entry_type": "Keypad",
       "initiate_flow": {
-        "user": "Add a keypad"
+        "user": "Add a keypad",
+        "reconfigure": "Edit the keypad"
       },
       "step": {
         "user": {
@@ -269,10 +270,26 @@
             "nom": "Name",
             "ieee": "Zigbee IEEE address",
             "entite_zha": "ZHA alarm panel of the keypad",
-            "code_maitre_zha": "ZHA master code"
+            "code_maitre_zha": "ZHA master code",
+            "entite_pile": "Battery entity"
           },
           "data_description": {
-            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code."
+            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Empty when editing = current code kept.",
+            "entite_pile": "Proposed from the same device when there is one; leave empty to follow no battery."
+          }
+        },
+        "reconfigure": {
+          "title": "Zigbee keypad",
+          "data": {
+            "nom": "Name",
+            "ieee": "Zigbee IEEE address",
+            "entite_zha": "ZHA alarm panel of the keypad",
+            "code_maitre_zha": "ZHA master code",
+            "entite_pile": "Battery entity"
+          },
+          "data_description": {
+            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Empty when editing = current code kept.",
+            "entite_pile": "Proposed from the same device when there is one; leave empty to follow no battery."
           }
         }
       },
@@ -280,6 +297,9 @@
         "nom_requis": "Enter a name.",
         "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits.",
         "code_deja_utilise": "This code belongs to a person: choose another master code."
+      },
+      "abort": {
+        "reconfigure_successful": "Changes saved."
       }
     }
   },

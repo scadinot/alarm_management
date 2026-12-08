@@ -260,7 +260,8 @@
     "clavier": {
       "entry_type": "Clavier",
       "initiate_flow": {
-        "user": "Ajouter un clavier"
+        "user": "Ajouter un clavier",
+        "reconfigure": "Modifier le clavier"
       },
       "step": {
         "user": {
@@ -269,10 +270,26 @@
             "nom": "Nom",
             "ieee": "Adresse IEEE Zigbee",
             "entite_zha": "Panneau d'alarme ZHA du clavier",
-            "code_maitre_zha": "Code maître de ZHA"
+            "code_maitre_zha": "Code maître de ZHA",
+            "entite_pile": "Entité de pile"
           },
           "data_description": {
-            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne."
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Vide à la modification = code actuel conservé.",
+            "entite_pile": "Proposée d'après le même appareil s'il y en a un ; vide = pas de suivi de pile."
+          }
+        },
+        "reconfigure": {
+          "title": "Clavier Zigbee",
+          "data": {
+            "nom": "Nom",
+            "ieee": "Adresse IEEE Zigbee",
+            "entite_zha": "Panneau d'alarme ZHA du clavier",
+            "code_maitre_zha": "Code maître de ZHA",
+            "entite_pile": "Entité de pile"
+          },
+          "data_description": {
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Vide à la modification = code actuel conservé.",
+            "entite_pile": "Proposée d'après le même appareil s'il y en a un ; vide = pas de suivi de pile."
           }
         }
       },
@@ -280,6 +297,9 @@
         "nom_requis": "Saisir un nom.",
         "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux.",
         "code_deja_utilise": "Ce code est celui d'une personne : choisissez un autre code maître."
+      },
+      "abort": {
+        "reconfigure_successful": "Modifications enregistrées."
       }
     }
   },

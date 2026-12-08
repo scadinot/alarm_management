@@ -802,9 +802,149 @@ async def test_clavier_cree(hass, entree):
         "ieee": "00:0d:6f:00:0a:90:69:e7",
         "entite_zha": "alarm_control_panel.clavier",
         "code_maitre_zha": "4321",
+        "entite_pile": None,
     }
     result = await _sous_entree(hass, entree, "clavier", {"nom": "X", "ieee": "zz"})
     assert result["errors"] == {"ieee": "ieee_invalide"}
+
+
+def _clavier_avec_pile(hass, *, ieee=None, identifiant="aa", avec_alarme=True):
+    """Clavier ZHA : panneau d'alarme (option) et pile, sur un même appareil."""
+    origine = MockConfigEntry(domain="zha")
+    origine.add_to_hass(hass)
+    appareil = dr.async_get(hass).async_get_or_create(
+        config_entry_id=origine.entry_id,
+        identifiers={("zha", f"00:11:22:33:44:55:66:{identifiant}")},
+        connections={(dr.CONNECTION_ZIGBEE, ieee)} if ieee else None,
+        name="Clavier",
+    )
+    registre = er.async_get(hass)
+    if avec_alarme:
+        registre.async_get_or_create(
+            "alarm_control_panel", "zha", f"cl-alarme-{identifiant}",
+            device_id=appareil.id, suggested_object_id=f"clavier_{identifiant}",
+        )
+    return registre.async_get_or_create(
+        "sensor", "zha", f"cl-pile-{identifiant}", device_id=appareil.id,
+        original_device_class="battery", suggested_object_id=f"clavier_pile_{identifiant}",
+    ).entity_id
+
+
+async def test_clavier_pile_proposee(hass, entree):
+    entree.add_to_hass(hass)
+    pile = _clavier_avec_pile(hass, ieee="00:0d:6f:00:0a:90:69:e7", identifiant="aa")
+    await _sous_entree(
+        hass, entree, "clavier", {"nom": "C", "ieee": "000D6F000A9069E7"}
+    )
+    (c,) = _sous_entrees(entree, "clavier")
+    assert c.data["entite_pile"] == pile
+
+
+async def test_clavier_pile_proposee_par_entite_zha(hass, entree):
+    entree.add_to_hass(hass)
+    pile = _clavier_avec_pile(hass, identifiant="bb")
+    await _sous_entree(
+        hass, entree, "clavier",
+        {"nom": "C", "ieee": "000D6F000A9069E7", "entite_zha": "alarm_control_panel.clavier_bb"},
+    )
+    (c,) = _sous_entrees(entree, "clavier")
+    assert c.data["entite_pile"] == pile
+
+
+async def test_clavier_pile_choisie_gardee(hass, entree):
+    entree.add_to_hass(hass)
+    _clavier_avec_pile(hass, ieee="00:0d:6f:00:0a:90:69:e7")
+    hass.states.async_set("sensor.autre_pile", "50", {"device_class": "battery"})
+    await _sous_entree(
+        hass, entree, "clavier",
+        {"nom": "C", "ieee": "000D6F000A9069E7", "entite_pile": "sensor.autre_pile"},
+    )
+    (c,) = _sous_entrees(entree, "clavier")
+    assert c.data["entite_pile"] == "sensor.autre_pile"
+
+
+async def test_clavier_reconfigure_code_maitre_vide_inchange(hass, entree):
+    entree.add_to_hass(hass)
+    pile = _clavier_avec_pile(hass, ieee="00:0d:6f:00:0a:90:69:e7")
+    hass.states.async_set("sensor.autre_pile", "50", {"device_class": "battery"})
+    await _sous_entree(
+        hass, entree, "clavier",
+        {"nom": "C", "ieee": "000D6F000A9069E7", "code_maitre_zha": "4321"},
+    )
+    (c,) = _sous_entrees(entree, "clavier")
+    formulaire, result = await _reconfigurer(
+        hass, entree, c,
+        {"nom": "Clavier", "ieee": "000D6F000A9069E7", "entite_pile": "sensor.autre_pile"},
+    )
+    assert formulaire["step_id"] == "reconfigure"
+    schema = formulaire["data_schema"]
+    assert _suggere(schema, "code_maitre_zha") is None
+    assert "4321" not in json.dumps(formulaire, default=str)
+    assert _suggere(schema, "nom") == "C"
+    assert _suggere(schema, "ieee") == "00:0d:6f:00:0a:90:69:e7"
+    assert _suggere(schema, "entite_pile") == pile
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    c = entree.subentries[c.subentry_id]
+    assert c.title == "Clavier"
+    assert c.data["code_maitre_zha"] == "4321"
+    assert c.data["entite_pile"] == "sensor.autre_pile"
+
+
+async def test_clavier_reconfigure_pile_videe(hass, entree):
+    entree.add_to_hass(hass)
+    _clavier_avec_pile(hass, ieee="00:0d:6f:00:0a:90:69:e7")
+    await _sous_entree(hass, entree, "clavier", {"nom": "C", "ieee": "000D6F000A9069E7"})
+    (c,) = _sous_entrees(entree, "clavier")
+    assert c.data["entite_pile"] is not None
+    _, result = await _reconfigurer(
+        hass, entree, c, {"nom": "C", "ieee": "000D6F000A9069E7"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert entree.subentries[c.subentry_id].data["entite_pile"] is None
+
+
+async def test_clavier_reconfigure_nouveau_code_controle(hass, entree):
+    entree.add_to_hass(hass)
+    await _sous_entree(
+        hass, entree, "personne", {"nom": "A", "code": CODE_A, "contrainte": CONTRAINTE_A}
+    )
+    await _sous_entree(
+        hass, entree, "clavier",
+        {"nom": "C", "ieee": "000D6F000A9069E7", "code_maitre_zha": "4321"},
+    )
+    (c,) = _sous_entrees(entree, "clavier")
+    saisie = {"nom": "C", "ieee": "000D6F000A9069E7"}
+    _, result = await _reconfigurer(hass, entree, c, {**saisie, "code_maitre_zha": CODE_A})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {"code_maitre_zha": "code_deja_utilise"}
+    assert _suggere(result["data_schema"], "code_maitre_zha") is None
+    assert CODE_A not in json.dumps(result, default=str)
+    assert entree.subentries[c.subentry_id].data["code_maitre_zha"] == "4321"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**saisie, "code_maitre_zha": MAITRE}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert entree.subentries[c.subentry_id].data["code_maitre_zha"] == MAITRE
+
+
+async def test_clavier_reconfigure_erreur_reaffiche_sans_code(hass, entree):
+    entree.add_to_hass(hass)
+    await _sous_entree(
+        hass, entree, "clavier",
+        {"nom": "C", "ieee": "000D6F000A9069E7", "code_maitre_zha": "4321"},
+    )
+    (c,) = _sous_entrees(entree, "clavier")
+    _, result = await _reconfigurer(
+        hass, entree, c, {"nom": "C", "ieee": "zz", "code_maitre_zha": "9876"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {"ieee": "ieee_invalide"}
+    assert _suggere(result["data_schema"], "code_maitre_zha") is None
+    assert "9876" not in json.dumps(result, default=str)
+    assert "4321" not in json.dumps(result, default=str)
 
 
 async def test_formulaires_serialisables(hass, entree):
