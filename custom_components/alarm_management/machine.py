@@ -275,8 +275,12 @@ class Machine:
         self._fin_stabilisation: float | None = None
         # Attente interrompue par un redémarrage, déclenchée par ``demarrer``.
         self._attente_interrompue = False
-        # Capteurs dont le dernier état réel persisté était ouvert (``demarrer``).
+        # Capteurs dont le dernier état réel persisté était ouvert et qui ne se
+        # sont pas fermés depuis (``demarrer``, jusqu'à la réévaluation).
         self._ouverts_avant_arret: set[str] = set()
+        # États réels d'avant ``demarrer`` : un instantané pris pendant la
+        # stabilisation ne persiste pas des états encore non évalués.
+        self._reels_avant_demarrage: dict[str, EtatCapteur] | None = None
 
     # ------------------------------------------------------------ persistance
 
@@ -287,6 +291,7 @@ class Machine:
         conservés.
         """
         avant = self._avant_panique
+        reels = self._reels if self._reels_avant_demarrage is None else self._reels_avant_demarrage
         return {
             "etat": self.etat.value,
             "mode": _valeur(self.mode),
@@ -303,7 +308,7 @@ class Machine:
                 "par": avant[3],
             },
             "injoignables_depuis": dict(self.injoignables_depuis),
-            "reels": {ident: etat.value for ident, etat in sorted(self._reels.items())},
+            "reels": {ident: etat.value for ident, etat in sorted(reels.items())},
             "en_defaut": sorted(self.en_defaut),
             "permis": sorted(self._permis),
             "pendant_panique": sorted(self._pendant_panique),
@@ -391,12 +396,13 @@ class Machine:
         else:
             relais = self._relais_sirene(maintenant)
             effets = [] if relais == [Sirene(False)] else relais
+        self._reels_avant_demarrage = dict(self._reels)
         self._ouverts_avant_arret = {
             i for i, e in self._reels.items() if e is EtatCapteur.OUVERT
         }
         for ident, etat in etats.items():
             if ident in self.capteurs:
-                self._noter(ident, etat)
+                self._noter_pendant_stabilisation(ident, etat)
         self._fin_stabilisation = fin
         return effets
 
@@ -435,6 +441,7 @@ class Machine:
             if actif:
                 effets += self._activation(c, maintenant)
         self._ouverts_avant_arret = set()
+        self._reels_avant_demarrage = None
         return effets
 
     # ------------------------------------------------------------------ marche
@@ -621,10 +628,11 @@ class Machine:
         precedent = self.etats.get(ident)
         if c is None or etat is precedent:
             return []
+        if self._fin_stabilisation is not None:
+            self._noter_pendant_stabilisation(ident, etat)
+            return []  # rien n'est décidé avant la fin de la stabilisation
         reel = self._reels.get(ident)
         self._noter(ident, etat)
-        if self._fin_stabilisation is not None:
-            return []  # stabilisation : état connu seulement, rien n'est décidé
 
         # Supervision : période hors ligne continue.
         effets: list[Effet] = []
@@ -647,6 +655,16 @@ class Machine:
         self.etats[ident] = etat
         if etat in (EtatCapteur.OUVERT, EtatCapteur.FERME):
             self._reels[ident] = etat
+
+    def _noter_pendant_stabilisation(self, ident: str, etat: EtatCapteur) -> None:
+        """Stabilisation : état connu seulement. Une vraie fermeture retire le
+        capteur des « ouverts avant l'arrêt » et consomme son jeton « ouvert
+        permis », comme ``_fermeture`` hors stabilisation."""
+        reel = self._reels.get(ident)
+        self._noter(ident, etat)
+        if etat is EtatCapteur.FERME and reel is EtatCapteur.OUVERT:
+            self._ouverts_avant_arret.discard(ident)
+            self._permis.discard(ident)
 
     def _en_ligne(self, c: Capteur) -> list[Effet]:
         """Capteur en ligne : fin de la période hors ligne, défaut rétabli."""

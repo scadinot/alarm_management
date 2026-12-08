@@ -392,3 +392,45 @@ def test_reevaluation_ferme_avant_arret_puis_ouvert_declenche():
     r = redemarrer(m, 1000.0)
     r.demarrer(1000.0, {"porte": O}, fin=1030.0)
     assert noms(r.tic(1030.0)) == ["pending"]
+
+
+def test_ouvert_avant_arret_ferme_puis_rouvert_pendant_stabilisation():
+    """Ruling 12 : une fermeture pendant la stabilisation annule « déjà accepté »."""
+    garage = capteur("garage", TypeCapteur.PORTE, ouvert_permis=True, marche_fermeture=False)
+    m = Machine(R, tableau(garage))
+    m.capteur("garage", O, 0.0)
+    m.armer(Mode.ABSENT, 1.0, sans_delai=True)  # jeton consommé
+    r = redemarrer(m, 1000.0)
+    r.demarrer(1000.0, {"garage": O}, fin=1030.0)
+    assert r.capteur("garage", F, 1005.0) == []
+    assert r.capteur("garage", O, 1010.0) == []
+    assert noms(r.tic(1030.0)) == ["pending"]
+
+
+def test_instantane_pendant_stabilisation_garde_les_etats_d_avant():
+    """Ruling 12 : une porte forcée pendant le 1er arrêt n'est pas persistée
+    comme acceptée par un instantané pris pendant la stabilisation."""
+    porte = capteur("porte", TypeCapteur.PORTE)
+    m = Machine(R, tableau(porte))
+    m.capteur("porte", F, 0.0)
+    m.armer(Mode.ABSENT, 1.0, sans_delai=True)
+    r = redemarrer(m, 1000.0)
+    r.demarrer(1000.0, {"porte": O}, fin=1030.0)
+    assert r.instantane()["reels"] == {"porte": "ferme"}
+    r2 = redemarrer(r, 1010.0)
+    r2.demarrer(1010.0, {"porte": O}, fin=1040.0)
+    assert noms(r2.tic(1040.0)) == ["pending"]
+    assert r2.instantane()["reels"] == {"porte": "ouvert"}  # réévaluée : état courant
+
+
+def test_ouvert_permis_jeton_intact_consomme_par_fermeture_pendant_stabilisation():
+    garage = capteur("garage", TypeCapteur.PORTE, ouvert_permis=True, marche_fermeture=False)
+    m = Machine(R, tableau(garage))
+    m.capteur("garage", F, 0.0)
+    m.armer(Mode.ABSENT, 1.0, sans_delai=True)  # jeton intact
+    r = redemarrer(m, 1000.0)
+    r.demarrer(1000.0, {"garage": F}, fin=1030.0)
+    r.capteur("garage", O, 1005.0)
+    r.capteur("garage", F, 1010.0)  # fermeture : jeton consommé
+    r.capteur("garage", O, 1015.0)
+    assert noms(r.tic(1030.0)) == ["pending"]
