@@ -75,9 +75,10 @@ MODES_CLAVIER = {
 }
 
 # Retour d'état : état stable de la centrale → (service du panneau, écho de ZHA).
-# Seuls ces quatre états sont renvoyés (le panneau ZHA n'a pas de mode Vacances).
+# Le panneau ZHA n'a pas de mode Vacances : il est rendu comme Absent (Ruling 22).
 RETOURS = {
     Etat.ABSENT: ("alarm_arm_away", f"{COMMANDE_ARM}:Arm_All_Zones"),
+    Etat.VACANCES: ("alarm_arm_away", f"{COMMANDE_ARM}:Arm_All_Zones"),
     Etat.NUIT: ("alarm_arm_night", f"{COMMANDE_ARM}:Arm_Night_Sleep_Only"),
     Etat.ARRETEE: ("alarm_disarm", f"{COMMANDE_ARM}:{DESARMER}"),
     Etat.DECLENCHEE: ("alarm_trigger", "panic"),
@@ -282,7 +283,7 @@ class Commandes:
         """Appelé par la centrale (sous son verrou) : jamais d'attente ici."""
         etat = Etat(self._centrale.etat_public()["etat"])
         if (retour := RETOURS.get(etat)) is None:
-            return  # mise en marche, délai d'entrée, Vacances : rien n'est renvoyé
+            return  # mise en marche, délai d'entrée : rien n'est renvoyé
         service, echo = retour
         fin = dt_util.utcnow().timestamp() + DUREE_ECHO
         for ieee, clavier in self._claviers.items():

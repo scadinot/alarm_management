@@ -370,6 +370,27 @@ async def test_clavier_retour_etat_sans_boucle(hass, freezer, caplog):
     assert_aucun_code(entree, evenements, caplog, CODE_A, MAITRE)
 
 
+async def test_clavier_retour_vacances_comme_absent(hass, freezer):
+    """Ruling 22 : le panneau ZHA n'a pas de mode Vacances, rendu comme Absent."""
+    retour = Retour(hass)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.VACANCES, code=None, source="panneau")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.MISE_EN_MARCHE and retour.total() == 1
+    await avancer(hass, freezer, 61)
+    assert centrale.machine.etat is Etat.VACANCES
+    assert retour.appels()[1:] == [
+        ("alarm_arm_away", {"entity_id": PANNEAU_ZHA, "code": MAITRE})
+    ]
+    # Son écho est ignoré comme les autres.
+    evenements = capturer_tout(hass)
+    await touche(hass, "Arm_All_Zones", MAITRE)
+    assert evenements == [] and retour.total() == 2
+
+
 async def test_clavier_sans_code_maitre_aucun_retour(hass, freezer):
     retour = Retour(hass)
     await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, ""))
