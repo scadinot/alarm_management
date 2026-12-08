@@ -1,0 +1,574 @@
+"""Tests des commandes : clavier ZHA, télécommandes, ancienne centrale, panique."""
+from __future__ import annotations
+
+import copy
+
+import pytest
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import MATCH_ALL
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.alarm_management.codes import hacher
+from custom_components.alarm_management.const import DOMAIN, OPTIONS_PAR_DEFAUT, TITRE
+from custom_components.alarm_management.machine import Etat, Mode
+
+CODE_A = "73914862"
+CONTRAINTE_A = "91827364"
+CODE_ZERO = "0123"
+CODE_FAUX = "482916"
+MAITRE = "5555"
+EMPREINTE_A = hacher(CODE_A)
+EMPREINTE_CONTRAINTE_A = hacher(CONTRAINTE_A)
+EMPREINTE_ZERO = hacher(CODE_ZERO)
+
+IEEE_CLAVIER = "00:0d:6f:00:0a:bc:de:f1"
+IEEE_TELECOMMANDE = "00:15:8d:00:01:02:03:04"
+PANNEAU_ZHA = "alarm_control_panel.clavier_entree"
+TELECOMMANDE_EVENT = "event.telecommande_portail"
+ANCIENNE = "event.alarme_clavier"
+REPOS = "2026-01-01T00:00:00.000+00:00"
+
+SERVICES_RETOUR = ("alarm_arm_away", "alarm_arm_night", "alarm_disarm", "alarm_trigger")
+MODES_CLAVIER = {
+    "Disarm": 0,
+    "Arm_Day_Home_Only": 1,
+    "Arm_Night_Sleep_Only": 2,
+    "Arm_All_Zones": 3,
+}
+
+
+@pytest.fixture(autouse=True)
+async def decharger_a_la_fin(hass: HomeAssistant):
+    """Décharge les entrées encore chargées : aucune écoute ni minuterie ne reste."""
+    yield
+    for entree in hass.config_entries.async_entries(DOMAIN):
+        if entree.state is ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+
+
+# --- Outils ---------------------------------------------------------------------
+
+
+def personne(ident: str, nom: str, empreinte: str, contrainte: str | None = None) -> dict:
+    return {
+        "data": {
+            "code": empreinte,
+            "contrainte": contrainte,
+            "arret_permis": True,
+            "entite_personne": None,
+            "notify": None,
+            "telephone": None,
+        },
+        "subentry_id": ident,
+        "subentry_type": "personne",
+        "title": nom,
+        "unique_id": None,
+    }
+
+
+def clavier(entite_zha: str | None = None, maitre: str = "") -> dict:
+    return {
+        "data": {"ieee": IEEE_CLAVIER, "entite_zha": entite_zha, "code_maitre_zha": maitre},
+        "subentry_id": "clavier",
+        "subentry_type": "clavier",
+        "title": "Clavier entrée",
+        "unique_id": None,
+    }
+
+
+def telecommande(
+    ident: str,
+    nom: str,
+    *,
+    entite_event: str | None = None,
+    ieee: str | None = None,
+    arret_autorise: bool = False,
+    ancienne_centrale: bool = False,
+    **actions: str,
+) -> dict:
+    return {
+        "data": {
+            "source": "zha" if ieee else "event",
+            "entite_event": entite_event,
+            "ieee": ieee,
+            "actions": {
+                "armed_away": "",
+                "armed_night": "",
+                "disarm": "",
+                "panic": "",
+                **actions,
+            },
+            "arret_autorise": arret_autorise,
+            "ancienne_centrale": ancienne_centrale,
+        },
+        "subentry_id": ident,
+        "subentry_type": "telecommande",
+        "title": nom,
+        "unique_id": None,
+    }
+
+
+async def installer(hass: HomeAssistant, *sous_entrees: dict, **options) -> MockConfigEntry:
+    opts = copy.deepcopy(OPTIONS_PAR_DEFAUT)
+    opts.update(options)
+    entree = MockConfigEntry(
+        domain=DOMAIN,
+        data={},
+        options=opts,
+        unique_id=DOMAIN,
+        title=TITRE,
+        subentries_data=list(sous_entrees),
+    )
+    entree.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    return entree
+
+
+async def avancer(hass: HomeAssistant, freezer: FrozenDateTimeFactory, secondes: float) -> None:
+    freezer.tick(secondes)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def zha(hass: HomeAssistant, ieee: str, command: str, args=None) -> None:
+    """``zha_event`` tel que ZHA le publie (``device_ieee`` = ``str(EUI64)``)."""
+    hass.bus.async_fire(
+        "zha_event",
+        {
+            "device_ieee": ieee,
+            "device_id": "appareil",
+            "unique_id": f"{ieee}:1:0x0501",
+            "endpoint_id": 1,
+            "cluster_id": 0x0501,
+            "command": command,
+            "args": {} if args is None else args,
+        },
+    )
+    await hass.async_block_till_done()
+
+
+async def touche(hass: HomeAssistant, description: str, code=None, *, ieee=IEEE_CLAVIER):
+    """Commande ``arm`` du clavier IAS ACE (``code`` absent si ``None``)."""
+    args = {"arm_mode": MODES_CLAVIER.get(description, 9), "arm_mode_description": description, "zone_id": 0}
+    if code is not None:
+        args["code"] = code
+    await zha(hass, ieee, "arm", args)
+
+
+async def appuyer(hass, freezer, entite: str, event_type: str) -> None:
+    """Appui sur une télécommande ``event`` : nouvel horodatage."""
+    freezer.tick(1)
+    hass.states.async_set(entite, dt_util.utcnow().isoformat(), {"event_type": event_type})
+    await hass.async_block_till_done()
+
+
+def capturer_tout(hass: HomeAssistant) -> list:
+    evenements: list = []
+
+    def noter(event):
+        if event.event_type.startswith("alarm_management_"):
+            evenements.append(event)
+
+    hass.bus.async_listen(MATCH_ALL, noter)
+    return evenements
+
+
+def traces(caplog) -> str:
+    return "\n".join(
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("custom_components.alarm_management")
+    )
+
+
+def messages(entree: MockConfigEntry) -> list[str]:
+    return [e.message for e in entree.runtime_data.journal.lire(avec_masques=True, limite=1000)]
+
+
+class Retour:
+    """Services du panneau ZHA simulés ; appels notés dans l'ordre chronologique."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._appels: list[tuple[str, dict]] = []
+        for service in SERVICES_RETOUR:
+
+            async def noter(call, nom=service):
+                self._appels.append((nom, dict(call.data)))
+
+            hass.services.async_register("alarm_control_panel", service, noter)
+
+    def appels(self) -> list[tuple[str, dict]]:
+        return list(self._appels)
+
+    def total(self) -> int:
+        return len(self._appels)
+
+    def dernier(self, service: str) -> dict:
+        return [d for s, d in self._appels if s == service][-1]
+
+    def nombre(self, service: str) -> int:
+        return sum(1 for s, _ in self._appels if s == service)
+
+
+def assert_aucun_code(entree, evenements, caplog, *codes: str) -> None:
+    textes = "\n".join(messages(entree)) + "\n" + traces(caplog)
+    textes += "\n".join(str(e.data) for e in evenements)
+    for code in codes:
+        assert code not in textes
+
+
+# --- Clavier --------------------------------------------------------------------
+
+
+async def test_clavier_arm_all_zones_absent(hass, freezer):
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    centrale = entree.runtime_data
+    await touche(hass, "Arm_All_Zones", CODE_A)
+    assert centrale.machine.etat is Etat.MISE_EN_MARCHE
+    assert centrale.machine.mode is Mode.ABSENT and centrale.machine.par == "Alice"
+    await avancer(hass, freezer, 61)
+    assert centrale.machine.etat is Etat.ABSENT
+
+
+@pytest.mark.parametrize("description", ["Arm_Night_Sleep_Only", "Arm_Day_Home_Only"])
+async def test_clavier_nuit_et_jour_donnent_nuit(hass, freezer, description):
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    await touche(hass, description, CODE_A)
+    assert entree.runtime_data.machine.etat is Etat.NUIT
+
+
+async def test_clavier_disarm_code_zero_initial(hass, freezer):
+    entree = await installer(hass, personne("zoe", "Zoé", EMPREINTE_ZERO), clavier())
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    await touche(hass, "Disarm", CODE_ZERO)
+    assert centrale.machine.etat is Etat.ARRETEE and centrale.machine.par == "Zoé"
+
+
+async def test_clavier_mode_inconnu_journalise(hass, freezer, caplog):
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    centrale = entree.runtime_data
+    evenements = capturer_tout(hass)
+    await touche(hass, "Arm_Mystere", CODE_A)
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert any("mode de clavier inconnu" in m for m in messages(entree))
+    assert evenements == []
+    assert_aucun_code(entree, evenements, caplog, CODE_A)
+
+
+async def test_clavier_code_absent_refuse(hass, freezer):
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    await hass.async_block_till_done()
+    evenements = capturer_tout(hass)
+    await touche(hass, "Disarm")  # aucun code
+    await touche(hass, "Disarm", "")  # code vide
+    assert centrale.machine.etat is Etat.NUIT
+    assert sum("code absent" in m for m in messages(entree)) == 2
+    assert evenements == []  # ni wrong_code, ni autre effet
+
+
+async def test_clavier_code_faux_journalise_sans_code(hass, freezer, caplog):
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    evenements = capturer_tout(hass)
+    await touche(hass, "Disarm", CODE_FAUX)
+    assert centrale.machine.etat is Etat.NUIT
+    faux = [e for e in evenements if e.event_type == "alarm_management_wrong_code"]
+    assert len(faux) == 1 and faux[0].data == {"source": f"clavier:{IEEE_CLAVIER}"}
+    assert_aucun_code(entree, evenements, caplog, CODE_FAUX, CODE_A)
+
+
+async def test_clavier_ieee_inconnu_ignore(hass, freezer):
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    centrale = entree.runtime_data
+    avant = messages(entree)
+    evenements = capturer_tout(hass)
+    await touche(hass, "Arm_All_Zones", CODE_A, ieee="00:11:22:33:44:55:66:77")
+    await zha(hass, "00:11:22:33:44:55:66:77", "panic")
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert messages(entree) == avant and evenements == []
+
+
+async def test_clavier_ieee_majuscules_reconnu(hass, freezer):
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A, ieee=IEEE_CLAVIER.upper())
+    assert entree.runtime_data.machine.etat is Etat.NUIT
+
+
+@pytest.mark.parametrize("commande", ["panic", "emergency", "fire"])
+async def test_clavier_panique(hass, freezer, commande):
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    centrale = entree.runtime_data
+    await zha(hass, IEEE_CLAVIER, commande)
+    assert centrale.machine.etat is Etat.DECLENCHEE
+    assert centrale.machine.par == "Clavier entrée"
+
+
+async def test_clavier_retour_etat_sans_boucle(hass, freezer, caplog):
+    retour = Retour(hass)
+    entree = await installer(
+        hass,
+        personne("alice", "Alice", EMPREINTE_A),
+        clavier(PANNEAU_ZHA, MAITRE),
+    )
+    centrale = entree.runtime_data
+    evenements = capturer_tout(hass)
+    attendu = {"entity_id": PANNEAU_ZHA, "code": MAITRE}
+    # Au démarrage, le clavier est remis à l'état de la centrale.
+    assert retour.appels() == [("alarm_disarm", attendu)]
+
+    # Marche Absent au clavier : rien pendant la mise en marche, puis armed_away.
+    await touche(hass, "Arm_All_Zones", CODE_A)
+    assert centrale.machine.etat is Etat.MISE_EN_MARCHE and retour.total() == 1
+    await avancer(hass, freezer, 61)
+    assert retour.nombre("alarm_arm_away") == 1
+    assert retour.dernier("alarm_arm_away") == attendu
+
+    # Écho de ZHA (notre propre envoi, avec le code maître) : ignoré.
+    journal_avant = messages(entree)
+    evenements.clear()
+    await touche(hass, "Arm_All_Zones", MAITRE)
+    assert evenements == [] and messages(entree) == journal_avant
+    assert retour.total() == 2
+
+    # Autres notifications de la centrale sans changement d'état : pas de renvoi.
+    await centrale.async_exclure("inconnu", True)
+    await avancer(hass, freezer, 5)
+    assert retour.total() == 2
+
+    # Arrêt au clavier, puis son écho.
+    await touche(hass, "Disarm", CODE_A)
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert retour.nombre("alarm_disarm") == 2 and retour.dernier("alarm_disarm") == attendu
+    evenements.clear()
+    await touche(hass, "Disarm", MAITRE)
+    assert evenements == [] and retour.total() == 3
+
+    # Nuit puis panique : armed_night puis triggered renvoyés.
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+    await zha(hass, IEEE_CLAVIER, "panic")
+    assert retour.nombre("alarm_arm_night") == 1 and retour.nombre("alarm_trigger") == 1
+    assert retour.dernier("alarm_trigger") == attendu
+
+    # Un code maître hors écho reste un code faux (pas de passe-droit).
+    await avancer(hass, freezer, 10)
+    evenements.clear()
+    await touche(hass, "Disarm", MAITRE)
+    assert [e.event_type for e in evenements] == ["alarm_management_wrong_code"]
+    assert centrale.machine.etat is Etat.DECLENCHEE
+    assert_aucun_code(entree, evenements, caplog, CODE_A, MAITRE)
+
+
+async def test_clavier_sans_code_maitre_aucun_retour(hass, freezer):
+    retour = Retour(hass)
+    await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, ""))
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+    assert retour.total() == 0
+
+
+async def test_clavier_contrainte_rendue_comme_un_arret(hass, freezer, caplog):
+    retour = Retour(hass)
+    entree = await installer(
+        hass,
+        personne("alice", "Alice", EMPREINTE_A, EMPREINTE_CONTRAINTE_A),
+        clavier(PANNEAU_ZHA, MAITRE),
+    )
+    centrale = entree.runtime_data
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+    evenements = capturer_tout(hass)
+    await touche(hass, "Disarm", CONTRAINTE_A)
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert retour.nombre("alarm_disarm") == 2  # démarrage, puis cet arrêt
+    assert retour.dernier("alarm_disarm") == {"entity_id": PANNEAU_ZHA, "code": MAITRE}
+    assert [e.event_type for e in evenements] == ["alarm_management_disarmed"]
+    assert "contrainte" not in traces(caplog).lower()
+    assert_aucun_code(entree, evenements, caplog, CODE_A, CONTRAINTE_A)
+
+
+async def test_clavier_retour_en_echec_ne_bloque_pas(hass, freezer, caplog):
+    """Service absent (ZHA non chargé) : trace sans code, centrale intacte."""
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+    assert entree.runtime_data.machine.etat is Etat.NUIT
+    assert "Clavier entrée" in traces(caplog)
+    assert MAITRE not in traces(caplog) and CODE_A not in traces(caplog)
+
+
+# --- Télécommandes --------------------------------------------------------------
+
+
+async def test_telecommande_event_marche_nuit(hass, freezer):
+    hass.states.async_set(TELECOMMANDE_EVENT, REPOS, {"event_type": "bouton_2"})
+    entree = await installer(
+        hass,
+        telecommande(
+            "porte_cles", "Porte-clés", entite_event=TELECOMMANDE_EVENT, armed_night="bouton_2"
+        ),
+    )
+    centrale = entree.runtime_data
+    await appuyer(hass, freezer, TELECOMMANDE_EVENT, "bouton_1")  # bouton non associé
+    assert centrale.machine.etat is Etat.ARRETEE
+    await appuyer(hass, freezer, TELECOMMANDE_EVENT, "bouton_2")
+    assert centrale.machine.etat is Etat.NUIT and centrale.machine.par == "Porte-clés"
+
+
+async def test_telecommande_event_retour_de_service_ignore(hass, freezer):
+    """Un horodatage restauré ou revenu d'``unavailable`` n'est pas un appui."""
+    hass.states.async_set(TELECOMMANDE_EVENT, REPOS, {"event_type": "bouton_4"})
+    entree = await installer(
+        hass,
+        telecommande(
+            "porte_cles", "Porte-clés", entite_event=TELECOMMANDE_EVENT, panic="bouton_4"
+        ),
+    )
+    centrale = entree.runtime_data
+    hass.states.async_set(TELECOMMANDE_EVENT, "unavailable", {})
+    await hass.async_block_till_done()
+    hass.states.async_set(TELECOMMANDE_EVENT, REPOS, {"event_type": "bouton_4"})
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.ARRETEE
+    # Deux appuis successifs sur le même bouton : chacun compte.
+    await appuyer(hass, freezer, TELECOMMANDE_EVENT, "bouton_4")
+    assert centrale.machine.etat is Etat.DECLENCHEE
+
+
+async def test_telecommande_arret_interdit_par_defaut(hass, freezer):
+    hass.states.async_set(TELECOMMANDE_EVENT, REPOS, {"event_type": "b"})
+    entree = await installer(
+        hass,
+        telecommande(
+            "porte_cles",
+            "Porte-clés",
+            entite_event=TELECOMMANDE_EVENT,
+            armed_night="nuit",
+            disarm="arret",
+        ),
+    )
+    centrale = entree.runtime_data
+    await appuyer(hass, freezer, TELECOMMANDE_EVENT, "nuit")
+    evenements = capturer_tout(hass)
+    await appuyer(hass, freezer, TELECOMMANDE_EVENT, "arret")
+    assert centrale.machine.etat is Etat.NUIT
+    assert evenements == []
+    assert any("Porte-clés" in m and "arrêt" in m.lower() for m in messages(entree))
+
+
+async def test_telecommande_arret_autorise(hass, freezer):
+    hass.states.async_set(TELECOMMANDE_EVENT, REPOS, {"event_type": "b"})
+    entree = await installer(
+        hass,
+        telecommande(
+            "porte_cles",
+            "Porte-clés",
+            entite_event=TELECOMMANDE_EVENT,
+            arret_autorise=True,
+            armed_away="absent",
+            disarm="arret",
+        ),
+    )
+    centrale = entree.runtime_data
+    await appuyer(hass, freezer, TELECOMMANDE_EVENT, "absent")
+    assert centrale.machine.etat is Etat.MISE_EN_MARCHE and centrale.machine.mode is Mode.ABSENT
+    await appuyer(hass, freezer, TELECOMMANDE_EVENT, "arret")
+    assert centrale.machine.etat is Etat.ARRETEE and centrale.machine.par == "Porte-clés"
+
+
+async def test_telecommande_zha_panique(hass, freezer):
+    entree = await installer(
+        hass,
+        telecommande(
+            "bouton", "Bouton chambre", ieee=IEEE_TELECOMMANDE, panic="long_press", disarm=""
+        ),
+    )
+    centrale = entree.runtime_data
+    await zha(hass, IEEE_TELECOMMANDE, "single")  # bouton non associé
+    await zha(hass, "00:15:8d:00:01:02:03:05", "long_press")  # autre appareil
+    assert centrale.machine.etat is Etat.ARRETEE
+    await zha(hass, IEEE_TELECOMMANDE, "long_press", [1, 2])
+    assert centrale.machine.etat is Etat.DECLENCHEE
+    assert centrale.machine.par == "Bouton chambre"
+
+
+# --- Ancienne centrale ----------------------------------------------------------
+
+
+def ancienne_centrale() -> dict:
+    return telecommande(
+        "ancienne",
+        "Ancienne centrale",
+        entite_event=ANCIENNE,
+        ancienne_centrale=True,
+        armed_away="arm_away",
+        disarm="disarm",
+        panic="panic",
+    )
+
+
+async def test_ancienne_centrale_suivie_en_rodage(hass, freezer):
+    hass.states.async_set(ANCIENNE, REPOS, {"event_type": "disarm"})
+    entree = await installer(hass, ancienne_centrale(), rodage=True)
+    centrale = entree.runtime_data
+    await appuyer(hass, freezer, ANCIENNE, "arm_away")
+    assert centrale.machine.etat is Etat.MISE_EN_MARCHE and centrale.machine.mode is Mode.ABSENT
+    await avancer(hass, freezer, 61)
+    assert centrale.machine.etat is Etat.ABSENT
+    # Arrêt sans code, bien que « arrêt autorisé » soit décoché (spec § 6).
+    await appuyer(hass, freezer, ANCIENNE, "disarm")
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert centrale.machine.par == "Ancienne centrale"
+
+
+async def test_ancienne_centrale_ignoree_hors_rodage(hass, freezer):
+    hass.states.async_set(ANCIENNE, REPOS, {"event_type": "disarm"})
+    # Drapeau enregistré à vrai, rodage coupé ensuite : l'option fait foi.
+    entree = await installer(hass, ancienne_centrale(), rodage=False)
+    centrale = entree.runtime_data
+    evenements = capturer_tout(hass)
+    await appuyer(hass, freezer, ANCIENNE, "arm_away")
+    await appuyer(hass, freezer, ANCIENNE, "panic")
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert evenements == []
+    ignorees = [
+        m for m in messages(entree)
+        if "commande de l'ancienne centrale ignorée, rodage coupé" in m
+    ]
+    assert len(ignorees) == 2
+    # Même en marche, l'arrêt sans code de l'ancienne centrale est refusé.
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    await appuyer(hass, freezer, ANCIENNE, "disarm")
+    assert centrale.machine.etat is Etat.NUIT
+
+
+# --- Déchargement ---------------------------------------------------------------
+
+
+async def test_dechargement_retire_les_ecoutes(hass, freezer):
+    hass.states.async_set(TELECOMMANDE_EVENT, REPOS, {"event_type": "b"})
+    avant = hass.bus.async_listeners().get("zha_event", 0)
+    entree = await installer(
+        hass,
+        personne("alice", "Alice", EMPREINTE_A),
+        clavier(),
+        telecommande("porte_cles", "Porte-clés", entite_event=TELECOMMANDE_EVENT, panic="p"),
+    )
+    assert hass.bus.async_listeners().get("zha_event", 0) == avant + 1
+    centrale = entree.runtime_data
+    await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+    assert hass.bus.async_listeners().get("zha_event", 0) == avant
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+    await appuyer(hass, freezer, TELECOMMANDE_EVENT, "p")
+    assert centrale.machine.etat is Etat.ARRETEE

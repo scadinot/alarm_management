@@ -44,6 +44,7 @@ from homeassistant.util import dt as dt_util
 
 from .capteurs import SuiviPiles, horodatage_event, impulsion, normaliser
 from .codes import Personne, Resultat, Verificateur
+from .commandes import Commandes
 from .const import (
     CONF_ARRET_PERMIS,
     CONF_CODE,
@@ -59,6 +60,7 @@ from .const import (
     CONF_MODES_CAPTEUR,
     CONF_NOTIFY,
     CONF_OUVERT_PERMIS,
+    CONF_RODAGE,
     CONF_SEUIL_PILE,
     CONF_SI_INJOIGNABLE,
     CONF_SIRENES,
@@ -69,7 +71,9 @@ from .const import (
     CONF_UTILISE_DELAI_SORTIE,
     DOMAIN,
     SOUS_ENTREE_CAPTEUR,
+    SOUS_ENTREE_CLAVIER,
     SOUS_ENTREE_PERSONNE,
+    SOUS_ENTREE_TELECOMMANDE,
 )
 from .machine import (
     EV_DURESS,
@@ -192,6 +196,14 @@ class Centrale:
             journaliser=lambda message: self._journaliser(J_SIRENE, message),
         )
         self._piles = SuiviPiles(hass, self)
+        self._commandes = Commandes(
+            hass,
+            self,
+            [s for s in entry.subentries.values() if s.subentry_type == SOUS_ENTREE_CLAVIER],
+            [s for s in entry.subentries.values() if s.subentry_type == SOUS_ENTREE_TELECOMMANDE],
+            # L'option en cours fait foi pour suivre l'ancienne centrale (spec § 6).
+            lambda: bool(entry.options.get(CONF_RODAGE, False)),
+        )
         self._verrou = asyncio.Lock()
         self._debut = 0.0
         self._demarree = False  # machine.demarrer appelé
@@ -230,6 +242,8 @@ class Centrale:
         donnees = await self._stockage.async_charger()
         self._debut = self._maintenant()
         self._restaurer(donnees, self._debut)
+        # Écoutées dès maintenant : une commande précoce démarre la machine (_section).
+        await self._commandes.async_demarrer()
         if self._hass.state is CoreState.running:
             # Rechargement : réévaluation immédiate, sans stabilisation (un
             # changement de capteur juste après ne doit pas être perdu).
@@ -283,6 +297,7 @@ class Centrale:
             desabonner()
         self._desabonnements.clear()
         self._piles.arreter()
+        self._commandes.arreter()
         self._annuler_minuterie()
         await self._sirenes.async_arreter()
         async with self._verrou:  # attend la fin d'un appel en cours
