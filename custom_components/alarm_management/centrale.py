@@ -116,6 +116,7 @@ REFUS_CODE_FAUX = "code_faux"
 REFUS_BLOQUE = "bloque"
 REFUS_NON_PERMIS = "not_allowed"
 REFUS_CODE_REQUIS = "code_requis"
+REFUS_PASSER_DELAI = "passer_delai"  # fin du délai refusée : la marche continue
 
 NOMS_MODES = {Mode.ABSENT: "Absent", Mode.NUIT: "Nuit", Mode.VACANCES: "Vacances"}
 
@@ -451,7 +452,7 @@ class Centrale:
             m = self._machine
             if m.etat is Etat.MISE_EN_MARCHE and m.mode is not None:
                 if bloquants := m.pret(m.mode, sans_delai=True):
-                    self._refuser("capteurs_ouverts", bloquants)
+                    self._refuser(REFUS_PASSER_DELAI, bloquants)
                     noms = ", ".join(self._nom(i) for i in bloquants)
                     self._journaliser(
                         J_MODE, f"Fin du délai de sortie refusée, ouverts : {noms}"

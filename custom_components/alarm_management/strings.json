@@ -331,6 +331,9 @@
     "refus_etat_incompatible": {
       "message": "The alarm is already armed or triggered."
     },
+    "refus_passer_delai": {
+      "message": "Exit delay not skipped, open sensors: {capteurs}. Arming goes on with its delay."
+    },
     "refus_inconnu": {
       "message": "The command was refused."
     },

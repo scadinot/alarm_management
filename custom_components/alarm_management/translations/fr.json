@@ -331,6 +331,9 @@
     "refus_etat_incompatible": {
       "message": "L'alarme est déjà en marche ou déclenchée."
     },
+    "refus_passer_delai": {
+      "message": "Fin du délai refusée, capteurs ouverts : {capteurs}. La mise en marche continue avec son délai."
+    },
     "refus_inconnu": {
       "message": "La commande a été refusée."
     },

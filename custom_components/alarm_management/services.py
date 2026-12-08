@@ -43,6 +43,7 @@ _RAISONS = frozenset(
         "capteurs_ouverts",
         "mode_inactif",
         "etat_incompatible",
+        "passer_delai",
     }
 )
 

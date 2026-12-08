@@ -98,6 +98,21 @@ async def test_action_arm_mode_inactif_et_sans_delai(hass, freezer):
     assert erreur.value.translation_key == "refus_etat_incompatible"
 
 
+@pytest.mark.parametrize(
+    "fichier", ["strings.json", "translations/fr.json", "translations/en.json"]
+)
+def test_chaque_refus_a_son_message(fichier):
+    """Chaque raison de refus levée par les actions a son texte traduit."""
+    from pathlib import Path
+
+    from custom_components.alarm_management.services import _RAISONS
+
+    racine = Path(__file__).parent.parent / "custom_components" / "alarm_management"
+    textes = json.loads((racine / fichier).read_text(encoding="utf-8"))["exceptions"]
+    for raison in _RAISONS | {"inconnu"}:
+        assert textes[f"refus_{raison}"]["message"]
+
+
 async def test_action_skip_delay(hass, freezer):
     entree = await installer(hass)
     await stabiliser(hass, freezer)
@@ -116,7 +131,8 @@ async def test_action_skip_delay_refusee_porte_ouverte(hass, freezer):
     await action(hass, "arm", mode="away")
     with pytest.raises(ServiceValidationError) as erreur:
         await action(hass, "skip_delay")
-    assert erreur.value.translation_key == "refus_capteurs_ouverts"
+    # Message dédié : la mise en marche continue (pas « mise en marche impossible »).
+    assert erreur.value.translation_key == "refus_passer_delai"
     assert erreur.value.translation_placeholders == {"capteurs": "Porte"}
     assert etat_panneau(hass, entree) == "arming"
     assert any(
