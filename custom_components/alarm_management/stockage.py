@@ -5,6 +5,7 @@ journal ne stocke que le message construit par l'appelant.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta
 from typing import Any
@@ -12,6 +13,8 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+
+_LOGGER = logging.getLogger(__name__)
 
 CLE_ETAT = "alarm_management.etat"
 CLE_JOURNAL = "alarm_management.journal"
@@ -107,6 +110,11 @@ class Journal:
         if not isinstance(brutes, list):
             brutes = []
         entrees = [e for e in map(_depuis_dict, brutes) if e is not None]
+        if len(entrees) < len(brutes):
+            _LOGGER.warning(
+                "Journal : %s ligne(s) malformée(s) écartée(s) au chargement",
+                len(brutes) - len(entrees),
+            )
         self._entrees = sorted(entrees, key=lambda e: _date(e.horodatage))
         self._purger()
 
@@ -117,6 +125,8 @@ class Journal:
         sans erreur (jamais de plantage du journal).
         """
         if not _valide(entree):
+            # Seul le type est journalisé : jamais le message (code, personne).
+            _LOGGER.warning("Journal : entrée de type %r rejetée (malformée)", entree.type)
             return
         self._entrees.append(entree)
         self._entrees.sort(key=lambda e: _date(e.horodatage))

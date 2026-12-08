@@ -210,3 +210,27 @@ async def test_journal_purge_au_chargement(hass, hass_storage):
     j = Journal(hass)
     await j.async_charger()
     assert [e.message for e in j.lire()] == ["recente"]
+
+
+async def test_journal_rejet_a_l_ajout_journalise_sans_message(hass, hass_storage, caplog):
+    j = Journal(hass)
+    with caplog.at_level("WARNING"):
+        j.ajouter(Entree(horodatage="2026-12-01T12:00:00", type="code", message="secret 482916"))
+    assert "code" in caplog.text
+    assert "secret" not in caplog.text
+    assert "482916" not in caplog.text
+    assert j.lire(avec_masques=True) == []
+
+
+async def test_journal_chargement_un_seul_warning_pour_les_lignes_ecartees(hass, hass_storage, caplog):
+    bonne = {"horodatage": DEBUT.isoformat(), "type": "mode", "message": "ok"}
+    hass_storage[CLE_JOURNAL] = {
+        "version": 1,
+        "data": {"entrees": [bonne, 42, {"type": "x"}, {**bonne, "masque": "false"}]},
+    }
+    j = Journal(hass)
+    with caplog.at_level("WARNING"):
+        await j.async_charger()
+    avertissements = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(avertissements) == 1
+    assert "3" in avertissements[0].getMessage()
