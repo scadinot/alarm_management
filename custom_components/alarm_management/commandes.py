@@ -3,7 +3,7 @@
 - **Clavier** : commandes ``arm`` (mode demandé, code saisi) et ``panic`` /
   ``emergency`` / ``fire`` reçues en ``zha_event`` ; le code est toujours une
   chaîne et c'est la centrale qui le vérifie (source ``clavier:<ieee>``, jamais
-  bloquée). Retour d'état : quand le panneau ZHA et son code maître sont
+  bloquée ; le nom du clavier est l'auteur affiché). Retour d'état : quand le panneau ZHA et son code maître sont
   renseignés, chaque nouvel état stable de la centrale est renvoyé au panneau.
   ZHA republie ce renvoi comme une commande du clavier portant le code maître :
   une trame ``arm`` au code maître est donc toujours ignorée, jamais vérifiée
@@ -252,14 +252,18 @@ class Commandes:
             if not code:
                 self._journaliser(f"Arrêt refusé au clavier {nom} : code absent", nom, code=True)
                 return None
-            return partial(self._centrale.async_desarmer, code=code, source=source)
+            return partial(
+                self._centrale.async_desarmer, code=code, source=source, nom_source=nom
+            )
         mode = MODES_CLAVIER.get(description) if isinstance(description, str) else None
         if mode is None:
             self._journaliser(
                 f"Commande du clavier {nom} ignorée : mode de clavier inconnu", nom
             )
             return None
-        return partial(self._centrale.async_armer, mode, code=code or None, source=source)
+        return partial(
+            self._centrale.async_armer, mode, code=code or None, source=source, nom_source=nom
+        )
 
     async def _async_clavier(
         self, ieee: str, action: Action | None, *, resynchroniser: bool

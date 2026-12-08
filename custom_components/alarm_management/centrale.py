@@ -357,15 +357,20 @@ class Centrale:
         source: str,
         forcer: bool = False,
         sans_delai: bool = False,
+        nom_source: str | None = None,
     ) -> bool:
-        """Mise en marche ; un code donné est vérifié (la personne devient l'auteur)."""
+        """Mise en marche ; un code donné est vérifié (la personne devient l'auteur).
+
+        Sans code, l'auteur affiché est ``nom_source`` (nom du clavier) s'il est
+        donné, sinon ``source`` ; la source reste la clé de blocage des codes.
+        """
         async with self._section():
             self.dernier_refus = None
             if self._arretee:
                 return False
-            par = source
+            par = nom_source or source
             if code:
-                resultat = await self._async_verifier(code, source)
+                resultat = await self._async_verifier(code, source, nom_source)
                 if resultat is None:
                     return False
                 assert resultat.personne is not None
@@ -381,10 +386,16 @@ class Centrale:
             return True
 
     async def async_desarmer(
-        self, *, code: str | None, source: str, sans_code_par: str | None = None
+        self,
+        *,
+        code: str | None,
+        source: str,
+        sans_code_par: str | None = None,
+        nom_source: str | None = None,
     ) -> bool:
         """Arrêt avec code ; sans code seulement pour ``sans_code_par`` (télécommande
-        autorisée, vérifiée par l'appelant)."""
+        autorisée, vérifiée par l'appelant). ``nom_source`` : nom affiché de la
+        source (clavier) dans le journal d'un refus."""
         async with self._section():
             self.dernier_refus = None
             if self._arretee:
@@ -397,7 +408,7 @@ class Centrale:
             if not code:
                 self._refuser(REFUS_CODE_REQUIS)
                 return False
-            resultat = await self._async_verifier(code, source)
+            resultat = await self._async_verifier(code, source, nom_source)
             if resultat is None:
                 return False
             personne = resultat.personne
@@ -464,23 +475,27 @@ class Centrale:
             self._sirenes.essai()
             return True
 
-    async def _async_verifier(self, code: str, source: str) -> Resultat | None:
+    async def _async_verifier(
+        self, code: str, source: str, nom_source: str | None = None
+    ) -> Resultat | None:
         """Vérifie un code (scrypt dans l'exécuteur) ; ``None`` et refus noté sinon.
 
         Une source bloquée (ou un clavier en attente) est refusée sans dire si
-        le code était bon ; un code faux émet ``wrong_code`` avec la source.
+        le code était bon ; un code faux émet ``wrong_code`` avec la source. Le
+        journal affiche ``nom_source`` (nom du clavier) s'il est donné.
         """
+        nom = nom_source or source
         resultat = await self._hass.async_add_executor_job(
             self._verificateur.verifier, source, code, self._maintenant()
         )
         if resultat.bloque or resultat.attente > 0:
             self._refuser(REFUS_BLOQUE)
-            self._journaliser(J_CODE, f"Essai de code refusé, source bloquée ({source})")
+            self._journaliser(J_CODE, f"Essai de code refusé, source bloquée ({nom})", par=nom)
             return None
         if resultat.personne is None:
             self._refuser(REFUS_CODE_FAUX)
-            message = message_code_faux(source)
-            horodatage = self._journaliser(J_CODE, message, par=source)
+            message = message_code_faux(nom)
+            horodatage = self._journaliser(J_CODE, message, par=nom)
             self._emettre(EV_WRONG_CODE, {"source": source}, message, horodatage)
             return None
         return resultat

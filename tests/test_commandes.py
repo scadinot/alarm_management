@@ -299,6 +299,29 @@ async def test_clavier_code_faux_journalise_sans_code(hass, freezer, caplog):
     assert_aucun_code(entree, evenements, caplog, CODE_FAUX, CODE_A)
 
 
+async def test_clavier_auteur_affiche_est_le_nom_du_clavier(hass, freezer):
+    """Ruling 32 : une marche au clavier sans code a pour auteur le nom du
+    clavier ; un code faux est journalisé avec ce nom, la source de blocage
+    (événement wrong_code) reste ``clavier:<ieee>``."""
+    entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
+    centrale = entree.runtime_data
+    evenements = capturer_tout(hass)
+    await touche(hass, "Arm_Night_Sleep_Only")  # sans code
+    assert centrale.machine.etat is Etat.NUIT
+    assert centrale.machine.par == "Clavier entrée"
+    assert centrale.etat_public()["par"] == "Clavier entrée"
+    armed = [e for e in evenements if e.event_type == "alarm_management_armed"]
+    assert armed[0].data["par"] == "Clavier entrée"
+    assert "Marche Nuit" in messages(entree)
+    await touche(hass, "Disarm", CODE_FAUX)
+    lignes = centrale.journal.lire(types={"code"})
+    assert lignes[0].message == "Code erroné (source : Clavier entrée)"
+    assert lignes[0].par == "Clavier entrée"
+    assert all(IEEE_CLAVIER not in m for m in messages(entree))
+    faux = [e for e in evenements if e.event_type == "alarm_management_wrong_code"]
+    assert faux[0].data == {"source": f"clavier:{IEEE_CLAVIER}"}
+
+
 async def test_clavier_ieee_inconnu_ignore(hass, freezer):
     entree = await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier())
     centrale = entree.runtime_data
