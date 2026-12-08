@@ -277,6 +277,110 @@
         "event": "Event entity",
         "zha": "ZHA command"
       }
+    },
+    "mode_action": {
+      "options": {
+        "away": "Away",
+        "night": "Night",
+        "vacation": "Vacation"
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "prete_armed_away": {
+        "name": "Ready — Away"
+      },
+      "prete_armed_night": {
+        "name": "Ready — Night"
+      },
+      "prete_armed_vacation": {
+        "name": "Ready — Vacation"
+      }
+    },
+    "sensor": {
+      "dernier_evenement": {
+        "name": "Last event"
+      }
+    },
+    "button": {
+      "essai_sirene": {
+        "name": "Siren test"
+      }
+    }
+  },
+  "exceptions": {
+    "refus_code_faux": {
+      "message": "Wrong code."
+    },
+    "refus_bloque": {
+      "message": "Too many wrong codes: this source is blocked for a while."
+    },
+    "refus_not_allowed": {
+      "message": "This person may arm but not disarm."
+    },
+    "refus_code_requis": {
+      "message": "A code is required."
+    },
+    "refus_capteurs_ouverts": {
+      "message": "Cannot arm, open sensors: {capteurs}."
+    },
+    "refus_mode_inactif": {
+      "message": "This mode is not enabled."
+    },
+    "refus_etat_incompatible": {
+      "message": "The alarm is already armed or triggered."
+    },
+    "refus_inconnu": {
+      "message": "The command was refused."
+    },
+    "essai_refuse": {
+      "message": "Siren test refused: a real siren is running."
+    },
+    "pas_de_centrale": {
+      "message": "Alarm Management is not loaded."
+    }
+  },
+  "services": {
+    "arm": {
+      "name": "Arm",
+      "description": "Arms the alarm in a mode.",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "Away, night or vacation."
+        },
+        "code": {
+          "name": "Code",
+          "description": "Code of the person arming (optional)."
+        },
+        "force": {
+          "name": "Force",
+          "description": "Arm even with open sensors, which are then excluded."
+        },
+        "skip_delay": {
+          "name": "Skip exit delay",
+          "description": "Arm immediately, without exit delay."
+        }
+      }
+    },
+    "disarm": {
+      "name": "Disarm",
+      "description": "Disarms the alarm with a code.",
+      "fields": {
+        "code": {
+          "name": "Code",
+          "description": "Code of the person disarming."
+        }
+      }
+    },
+    "skip_delay": {
+      "name": "Skip delay",
+      "description": "Ends the current exit or entry delay now."
+    },
+    "test_siren": {
+      "name": "Test siren",
+      "description": "Sounds the sirens for 2 seconds."
     }
   }
 }

@@ -277,6 +277,110 @@
         "event": "Entité event",
         "zha": "Commande ZHA"
       }
+    },
+    "mode_action": {
+      "options": {
+        "away": "Absent",
+        "night": "Nuit",
+        "vacation": "Vacances"
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "prete_armed_away": {
+        "name": "Prête — Absent"
+      },
+      "prete_armed_night": {
+        "name": "Prête — Nuit"
+      },
+      "prete_armed_vacation": {
+        "name": "Prête — Vacances"
+      }
+    },
+    "sensor": {
+      "dernier_evenement": {
+        "name": "Dernier événement"
+      }
+    },
+    "button": {
+      "essai_sirene": {
+        "name": "Essai de sirène"
+      }
+    }
+  },
+  "exceptions": {
+    "refus_code_faux": {
+      "message": "Code erroné."
+    },
+    "refus_bloque": {
+      "message": "Trop de codes erronés : cette source est bloquée un moment."
+    },
+    "refus_not_allowed": {
+      "message": "Cette personne peut mettre en marche mais pas arrêter."
+    },
+    "refus_code_requis": {
+      "message": "Un code est nécessaire."
+    },
+    "refus_capteurs_ouverts": {
+      "message": "Mise en marche impossible, capteurs ouverts : {capteurs}."
+    },
+    "refus_mode_inactif": {
+      "message": "Ce mode n'est pas activé."
+    },
+    "refus_etat_incompatible": {
+      "message": "L'alarme est déjà en marche ou déclenchée."
+    },
+    "refus_inconnu": {
+      "message": "La commande a été refusée."
+    },
+    "essai_refuse": {
+      "message": "Essai de sirène refusé : une vraie sirène est en cours."
+    },
+    "pas_de_centrale": {
+      "message": "Alarm Management n'est pas chargé."
+    }
+  },
+  "services": {
+    "arm": {
+      "name": "Mettre en marche",
+      "description": "Met l'alarme en marche dans un mode.",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "Absent, nuit ou vacances."
+        },
+        "code": {
+          "name": "Code",
+          "description": "Code de la personne qui met en marche (facultatif)."
+        },
+        "force": {
+          "name": "Forcer",
+          "description": "Met en marche malgré des capteurs ouverts, qui sont alors exclus."
+        },
+        "skip_delay": {
+          "name": "Sans délai de sortie",
+          "description": "Met en marche immédiatement, sans délai de sortie."
+        }
+      }
+    },
+    "disarm": {
+      "name": "Arrêter",
+      "description": "Arrête l'alarme avec un code.",
+      "fields": {
+        "code": {
+          "name": "Code",
+          "description": "Code de la personne qui arrête."
+        }
+      }
+    },
+    "skip_delay": {
+      "name": "Passer le délai",
+      "description": "Termine tout de suite le délai de sortie ou d'entrée en cours."
+    },
+    "test_siren": {
+      "name": "Essai de sirène",
+      "description": "Fait sonner les sirènes 2 secondes."
     }
   }
 }

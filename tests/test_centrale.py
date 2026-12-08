@@ -556,8 +556,12 @@ async def test_pile_faible_une_fois(hass, freezer):
     for valeur in ("15", "12", "unavailable", "14"):
         hass.states.async_set(pile, valeur)
         await hass.async_block_till_done()
+    panneau = er.async_get(hass).async_get_entity_id(
+        "alarm_control_panel", DOMAIN, f"{entree.entry_id}_alarme"
+    )
+    assert panneau
     assert [e.data for e in faibles] == [
-        {"capteur": "porte", "nom": "Porte", "niveau": 15.0, "entity_id": None}
+        {"capteur": "porte", "nom": "Porte", "niveau": 15.0, "entity_id": panneau}
     ]
     assert entree.runtime_data.etat_public()["piles_faibles"] == ["porte"]
     # Retour au-dessus du seuil puis nouveau franchissement : un second signal.

@@ -1,0 +1,172 @@
+"""Tests des actions alarm_management.* (arm, disarm, skip_delay, test_siren)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.alarm_management.const import DOMAIN
+from test_centrale import (
+    CODE_A,
+    CODE_B,
+    CODE_FAUX,
+    EMPREINTE_A,
+    EMPREINTE_B,
+    PORTE,
+    avancer,
+    capteur,
+    installer,
+    personne,
+    services_sirene,
+    stabiliser,
+)
+
+
+@pytest.fixture(autouse=True)
+async def decharger_a_la_fin(hass: HomeAssistant):
+    yield
+    for entree in hass.config_entries.async_entries(DOMAIN):
+        if entree.state is ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+
+
+def etat_panneau(hass, entree) -> str:
+    ident = er.async_get(hass).async_get_entity_id(
+        "alarm_control_panel", DOMAIN, f"{entree.entry_id}_alarme"
+    )
+    return hass.states.get(ident).state
+
+
+async def action(hass, service: str, **donnees) -> None:
+    await hass.services.async_call(DOMAIN, service, donnees, blocking=True)
+    await hass.async_block_till_done()
+
+
+async def test_actions_declarees_une_seule_fois(hass):
+    await installer(hass)
+    for service in ("arm", "disarm", "skip_delay", "test_siren"):
+        assert hass.services.has_service(DOMAIN, service)
+
+
+async def test_action_arm_force(hass, freezer):
+    hass.states.async_set(PORTE, "on")
+    entree = await installer(hass, capteur("porte", PORTE, delai_sortie=False, marche_fermeture=False))
+    await stabiliser(hass, freezer)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "arm", mode="night")
+    assert erreur.value.translation_key == "refus_capteurs_ouverts"
+    assert etat_panneau(hass, entree) == "disarmed"
+
+    await action(hass, "arm", mode="night", force=True)
+    assert etat_panneau(hass, entree) == "armed_night"
+    assert entree.runtime_data.machine.exclus == {"porte"}
+
+
+async def test_action_arm_avec_code_et_code_faux(hass, freezer, caplog):
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "arm", mode="away", code=CODE_FAUX)
+    assert erreur.value.translation_key == "refus_code_faux"
+    assert CODE_FAUX not in str(erreur.value) and CODE_FAUX not in caplog.text
+    await action(hass, "arm", mode="away", code=CODE_A, skip_delay=True)
+    assert etat_panneau(hass, entree) == "armed_away"
+    assert entree.runtime_data.etat_public()["par"] == "Marie"
+
+
+async def test_action_arm_mode_inactif_et_sans_delai(hass, freezer):
+    import copy
+
+    from custom_components.alarm_management.const import OPTIONS_PAR_DEFAUT
+
+    modes = copy.deepcopy(OPTIONS_PAR_DEFAUT["modes"])
+    modes["armed_vacation"]["actif"] = False
+    entree = await installer(hass, modes=modes)
+    await stabiliser(hass, freezer)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "arm", mode="vacation")
+    assert erreur.value.translation_key == "refus_mode_inactif"
+    await action(hass, "arm", mode="away")
+    assert etat_panneau(hass, entree) == "arming"
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "arm", mode="night")
+    assert erreur.value.translation_key == "refus_etat_incompatible"
+
+
+async def test_action_skip_delay(hass, freezer):
+    entree = await installer(hass)
+    await stabiliser(hass, freezer)
+    await action(hass, "arm", mode="away")
+    assert etat_panneau(hass, entree) == "arming"
+    await action(hass, "skip_delay")
+    assert etat_panneau(hass, entree) == "armed_away"
+
+
+async def test_action_disarm_code(hass, freezer, caplog):
+    entree = await installer(
+        hass,
+        personne("marie", "Marie", EMPREINTE_A),
+        personne("paul", "Paul", EMPREINTE_B, arret_permis=False),
+    )
+    await stabiliser(hass, freezer)
+    await action(hass, "arm", mode="night")
+    assert etat_panneau(hass, entree) == "armed_night"
+
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "disarm", code=CODE_FAUX)
+    assert erreur.value.translation_key == "refus_code_faux"
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "disarm", code=CODE_B)  # Paul : la marche seulement
+    assert erreur.value.translation_key == "refus_not_allowed"
+    assert etat_panneau(hass, entree) == "armed_night"
+
+    await action(hass, "disarm", code=CODE_A)
+    assert etat_panneau(hass, entree) == "disarmed"
+    assert entree.runtime_data.etat_public()["par"] == "Marie"
+    for code in (CODE_A, CODE_B, CODE_FAUX):
+        assert code not in caplog.text
+
+
+async def test_action_disarm_source_bloquee(hass, freezer):
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    await action(hass, "arm", mode="night")
+    for _ in range(5):
+        with pytest.raises(ServiceValidationError):
+            await action(hass, "disarm", code=CODE_FAUX)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "disarm", code=CODE_A)  # bon code, mais source bloquée
+    assert erreur.value.translation_key == "refus_bloque"
+    assert etat_panneau(hass, entree) == "armed_night"
+
+
+async def test_action_test_siren(hass, freezer):
+    await installer(hass, rodage=False, sirenes=["siren.exterieure"])
+    appels = services_sirene(hass)
+    await stabiliser(hass, freezer)
+    await action(hass, "test_siren")
+    await avancer(hass, freezer, 3)
+    assert [nom for nom, _ in appels] == ["siren.turn_on", "siren.turn_off"]
+
+
+async def test_action_sans_entree_chargee(hass):
+    entree = await installer(hass)
+    await hass.config_entries.async_unload(entree.entry_id)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "skip_delay")
+    assert erreur.value.translation_key == "pas_de_centrale"
+
+
+async def test_aucun_code_dans_les_erreurs(hass, freezer):
+    await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    await action(hass, "arm", mode="night")
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "disarm", code=CODE_FAUX)
+    e = erreur.value
+    assert CODE_FAUX not in json.dumps([str(e), e.translation_placeholders, e.args], default=str)

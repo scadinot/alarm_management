@@ -8,6 +8,8 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -41,6 +43,14 @@ MODES_CLAVIER = {
     "Arm_Night_Sleep_Only": 2,
     "Arm_All_Zones": 3,
 }
+
+
+@pytest.fixture(autouse=True)
+async def panneau_zha_deja_charge(hass: HomeAssistant):
+    """Charge le composant alarm_control_panel avant les faux services du clavier :
+    l'intégration le charge elle aussi (ses plateformes) et écraserait sinon les
+    faux services enregistrés avant son démarrage."""
+    assert await async_setup_component(hass, "alarm_control_panel", {})
 
 
 @pytest.fixture(autouse=True)
@@ -573,7 +583,13 @@ async def test_clavier_contrainte_rendue_comme_un_arret(hass, freezer, caplog):
 
 
 async def test_clavier_retour_en_echec_ne_bloque_pas(hass, freezer, caplog):
-    """Service absent (ZHA non chargé) : trace sans code, centrale intacte."""
+    """Service en erreur (ZHA indisponible) : trace sans code, centrale intacte."""
+
+    async def echec(call):
+        raise HomeAssistantError("panneau ZHA indisponible")
+
+    for service in SERVICES_RETOUR:
+        hass.services.async_register("alarm_control_panel", service, echec)
     entree = await installer(
         hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
     )

@@ -1,0 +1,36 @@
+arm:
+  fields:
+    mode:
+      required: true
+      example: away
+      selector:
+        select:
+          translation_key: mode_action
+          options:
+            - away
+            - night
+            - vacation
+    code:
+      required: false
+      selector:
+        text:
+          type: password
+    force:
+      required: false
+      default: false
+      selector:
+        boolean:
+    skip_delay:
+      required: false
+      default: false
+      selector:
+        boolean:
+disarm:
+  fields:
+    code:
+      required: true
+      selector:
+        text:
+          type: password
+skip_delay:
+test_siren:
