@@ -8,7 +8,9 @@ from homeassistant.helpers.typing import ConfigType
 
 from .centrale import Centrale
 from .const import DOMAIN
+from .frontend import async_register_panel, async_unregister_panel
 from .services import enregistrer_actions
+from .websocket import enregistrer_commandes
 
 PLATFORMS = ["alarm_control_panel", "binary_sensor", "button", "sensor"]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -17,13 +19,17 @@ type AlarmManagementConfigEntry = ConfigEntry[Centrale]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Déclare les actions une fois par instance ; elles retrouvent l'entrée à l'appel."""
+    """Déclare les actions et les commandes du panneau une fois par instance ;
+    elles retrouvent l'entrée à l'appel."""
     enregistrer_actions(hass)
+    enregistrer_commandes(hass)
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AlarmManagementConfigEntry) -> bool:
-    """Met en place la centrale ; toute modification de l'entrée la recharge."""
+    """Met en place le panneau puis la centrale ; toute modification de l'entrée
+    la recharge (le panneau reste enregistré)."""
+    await async_register_panel(hass)
     centrale = Centrale(hass, entry)
     try:
         await centrale.async_demarrer()
@@ -47,3 +53,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: AlarmManagementConfigEn
         return False
     await entry.runtime_data.async_arreter()
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: AlarmManagementConfigEntry) -> None:
+    """Entrée supprimée : le panneau quitte la barre latérale."""
+    async_unregister_panel(hass)
