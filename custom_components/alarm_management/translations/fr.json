@@ -131,7 +131,7 @@
       },
       "error": {
         "code_invalide": "Un code compte de 4 à 12 chiffres.",
-        "code_deja_utilise": "Ce code est déjà utilisé par une autre personne.",
+        "code_deja_utilise": "Ce code est déjà utilisé par une autre personne ou comme code maître d'un clavier.",
         "contrainte_egale_code": "Le code sous contrainte doit différer du code.",
         "contrainte_sans_code": "Un code sous contrainte demande un code.",
         "telephone_invalide": "Numéro de téléphone non reconnu.",
@@ -244,7 +244,8 @@
       },
       "error": {
         "nom_requis": "Saisir un nom.",
-        "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux."
+        "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux.",
+        "code_deja_utilise": "Ce code est celui d'une personne : choisissez un autre code maître."
       }
     }
   },

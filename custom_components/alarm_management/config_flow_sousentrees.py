@@ -58,6 +58,7 @@ from .const import (
     SOURCE_EVENT,
     SOURCE_ZHA,
     SOUS_ENTREE_CAPTEUR,
+    SOUS_ENTREE_CLAVIER,
     SOUS_ENTREE_PERSONNE,
 )
 from .machine import DEFAUTS_PAR_TYPE, Mode, TypeCapteur
@@ -117,6 +118,11 @@ def normaliser_ieee(texte: str | None) -> str | None:
     if not re.fullmatch(r"[0-9a-f]{16}", brut):
         return None
     return ":".join(brut[i : i + 2] for i in range(0, 16, 2))
+
+
+def _code_utilise(code: str, empreintes: list[str]) -> bool:
+    """Vrai si ``code`` correspond à l'une des empreintes (scrypt : exécuteur)."""
+    return any(verifier(code, empreinte) for empreinte in empreintes)
 
 
 # --- Personnes -------------------------------------------------------------
@@ -264,6 +270,16 @@ class PersonneFlow(ConfigSubentryFlow):
             erreurs[CONF_CONTRAINTE] = "code_invalide"
         elif contrainte and not code and code_conserve is None:
             erreurs[CONF_CONTRAINTE] = "contrainte_sans_code"
+        # Un code maître de clavier est ignoré au clavier (Ruling 23) : aucune
+        # personne ne peut l'avoir.
+        maitres = {
+            sous_entree.data.get(CONF_CODE_MAITRE_ZHA)
+            for sous_entree in self._get_entry().subentries.values()
+            if sous_entree.subentry_type == SOUS_ENTREE_CLAVIER
+        } - {None, ""}
+        for champ, valeur in ((CONF_CODE, code), (CONF_CONTRAINTE, contrainte)):
+            if valeur and champ not in erreurs and valeur in maitres:
+                erreurs[champ] = "code_deja_utilise"
         telephone = None
         if texte_telephone := _texte(saisie.get(CONF_TELEPHONE)):
             telephone = normaliser_telephone(texte_telephone)
@@ -604,6 +620,24 @@ class ClavierFlow(ConfigSubentryFlow):
             ieee = normaliser_ieee(user_input.get(CONF_IEEE))
             if ieee is None:
                 erreurs[CONF_IEEE] = "ieee_invalide"
+            maitre = _texte(user_input.get(CONF_CODE_MAITRE_ZHA))
+            if maitre:
+                # Le code maître est ignoré au clavier (Ruling 23) : il ne peut
+                # pas être le code (ou le code sous contrainte) d'une personne.
+                empreintes = [
+                    empreinte
+                    for sous_entree in self._get_entry().subentries.values()
+                    if sous_entree.subentry_type == SOUS_ENTREE_PERSONNE
+                    for empreinte in (
+                        sous_entree.data.get(CONF_CODE),
+                        sous_entree.data.get(CONF_CONTRAINTE),
+                    )
+                    if empreinte
+                ]
+                if empreintes and await self.hass.async_add_executor_job(
+                    _code_utilise, maitre, empreintes
+                ):
+                    erreurs[CONF_CODE_MAITRE_ZHA] = "code_deja_utilise"
             if not erreurs:
                 return self.async_create_entry(
                     title=user_input[CHAMP_NOM].strip(),
@@ -625,8 +659,14 @@ class ClavierFlow(ConfigSubentryFlow):
                 vol.Optional(CONF_CODE_MAITRE_ZHA): _SECRET,
             }
         )
+        # Jamais de code renvoyé dans le formulaire réaffiché.
+        suggestions = {
+            cle: valeur
+            for cle, valeur in (user_input or {}).items()
+            if cle != CONF_CODE_MAITRE_ZHA
+        }
         return self.async_show_form(
             step_id="user",
-            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            data_schema=self.add_suggested_values_to_schema(schema, suggestions),
             errors=erreurs,
         )

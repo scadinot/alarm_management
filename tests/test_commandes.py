@@ -361,11 +361,12 @@ async def test_clavier_retour_etat_sans_boucle(hass, freezer, caplog):
     assert retour.nombre("alarm_arm_night") == 1 and retour.nombre("alarm_trigger") == 1
     assert retour.dernier("alarm_trigger") == attendu
 
-    # Un code maître hors écho reste un code faux (pas de passe-droit).
+    # Code maître hors fenêtre d'écho : toujours ignoré (Ruling 23).
     await avancer(hass, freezer, 10)
     evenements.clear()
+    total = retour.total()
     await touche(hass, "Disarm", MAITRE)
-    assert [e.event_type for e in evenements] == ["alarm_management_wrong_code"]
+    assert evenements == [] and retour.total() == total
     assert centrale.machine.etat is Etat.DECLENCHEE
     assert_aucun_code(entree, evenements, caplog, CODE_A, MAITRE)
 
@@ -475,8 +476,8 @@ async def test_clavier_echo_sans_code_maitre_sans_boucle(hass, freezer):
     assert sum("code absent" in m for m in messages(entree)) == 1
 
 
-async def test_clavier_vraie_panique_apres_changement_non_avalee(hass, freezer):
-    """L'écho « panic » attendu après un renvoi triggered est purgé au changement d'état."""
+async def test_clavier_panique_perimee_ne_redeclenche_pas(hass, freezer):
+    """Écho « panic » d'un alarm_trigger arrivé après l'arrêt : pas de redéclenchement."""
     entree, retour = await installer_retour(hass)
     centrale = entree.runtime_data
     await centrale.async_panique(par="panneau")
@@ -484,9 +485,47 @@ async def test_clavier_vraie_panique_apres_changement_non_avalee(hass, freezer):
     assert retour.nombre("alarm_trigger") == 1
     assert await centrale.async_desarmer(code=CODE_A, source="panneau")
     await hass.async_block_till_done()
-    await zha(hass, IEEE_CLAVIER, "panic")  # dans les 5 s : vraie panique
-    assert centrale.machine.etat is Etat.DECLENCHEE
-    assert centrale.machine.par == "Clavier entrée"
+    await zha(hass, IEEE_CLAVIER, "panic")  # écho tardif, dans les 5 s
+    assert centrale.machine.etat is Etat.ARRETEE
+
+
+async def test_clavier_fenetre_echo_depuis_fin_appel(hass, freezer):
+    """Appel de service lent : la fenêtre de l'écho part de la fin de l'appel."""
+    retour = Retour(hass)
+
+    async def lent(call):
+        freezer.tick(10)  # l'appel dure 10 s
+
+    hass.services.async_register("alarm_control_panel", "alarm_trigger", lent)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    centrale = entree.runtime_data
+    await centrale.async_panique(par="panneau")
+    await hass.async_block_till_done()  # alarm_trigger : 10 s
+    assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert retour.nombre("alarm_disarm") == 2
+    await zha(hass, IEEE_CLAVIER, "panic")  # écho : 10 s après la planification
+    assert centrale.machine.etat is Etat.ARRETEE
+
+
+async def test_clavier_code_maitre_jamais_verifie(hass, freezer, caplog):
+    """Ruling 23 : trame portant le code maître ignorée, jamais comptée ni renvoyée."""
+    entree, retour = await installer_retour(hass)
+    centrale = entree.runtime_data
+    await avancer(hass, freezer, 10)  # hors de toute fenêtre d'écho
+    evenements = capturer_tout(hass)
+    journal = messages(entree)
+    for _ in range(6):
+        await touche(hass, "Disarm", MAITRE)
+        await touche(hass, "Arm_All_Zones", MAITRE)
+    assert evenements == [] and messages(entree) == journal
+    assert retour.total() == 1 and centrale.machine.etat is Etat.ARRETEE
+    # Aucune erreur comptée : le clavier n'impose pas d'attente.
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+    assert centrale.machine.etat is Etat.NUIT
+    assert MAITRE not in caplog.text
 
 
 async def test_clavier_retour_exception_attrapee(hass, freezer, caplog):

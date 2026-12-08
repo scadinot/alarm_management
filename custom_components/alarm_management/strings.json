@@ -131,7 +131,7 @@
       },
       "error": {
         "code_invalide": "A code is made of 4 to 12 digits.",
-        "code_deja_utilise": "This code is already used by someone else.",
+        "code_deja_utilise": "This code is already used by someone else or as a keypad master code.",
         "contrainte_egale_code": "The duress code must differ from the code.",
         "contrainte_sans_code": "A duress code requires a code.",
         "telephone_invalide": "Unrecognised phone number.",
@@ -244,7 +244,8 @@
       },
       "error": {
         "nom_requis": "Enter a name.",
-        "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits."
+        "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits.",
+        "code_deja_utilise": "This code belongs to a person: choose another master code."
       }
     }
   },

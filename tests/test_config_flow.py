@@ -259,6 +259,51 @@ async def test_personne_code_deja_utilise(hass, entree):
     assert len(_sous_entrees(entree, "personne")) == 1
 
 
+MAITRE = "48151623"
+
+
+async def test_personne_code_egal_code_maitre_clavier(hass, entree):
+    entree.add_to_hass(hass)
+    await _sous_entree(
+        hass,
+        entree,
+        "clavier",
+        {"nom": "Clavier", "ieee": "000d6f000a9069e7", "code_maitre_zha": MAITRE},
+    )
+    result = await _sous_entree(hass, entree, "personne", {"nom": "B", "code": MAITRE})
+    assert result["errors"] == {"code": "code_deja_utilise"}
+    result = await _sous_entree(
+        hass, entree, "personne", {"nom": "B", "code": CODE_B, "contrainte": MAITRE}
+    )
+    assert result["errors"] == {"contrainte": "code_deja_utilise"}
+    assert MAITRE not in json.dumps(result, default=str)
+    assert _sous_entrees(entree, "personne") == []
+
+
+async def test_clavier_code_maitre_egal_code_personne(hass, entree):
+    entree.add_to_hass(hass)
+    await _sous_entree(
+        hass, entree, "personne", {"nom": "A", "code": CODE_A, "contrainte": CONTRAINTE_A}
+    )
+    for code in (CODE_A, CONTRAINTE_A):
+        result = await _sous_entree(
+            hass,
+            entree,
+            "clavier",
+            {"nom": "Clavier", "ieee": "000d6f000a9069e7", "code_maitre_zha": code},
+        )
+        assert result["errors"] == {"code_maitre_zha": "code_deja_utilise"}
+        assert code not in json.dumps(result, default=str)
+    assert _sous_entrees(entree, "clavier") == []
+    result = await _sous_entree(
+        hass,
+        entree,
+        "clavier",
+        {"nom": "Clavier", "ieee": "000d6f000a9069e7", "code_maitre_zha": MAITRE},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
 async def test_personne_contrainte_egale_code(hass, entree):
     entree.add_to_hass(hass)
     result = await _sous_entree(
