@@ -90,6 +90,26 @@ def capteur(ident: str, entite: str, type_: str = "porte", **options) -> dict:
     }
 
 
+def telecommande(ident: str, entite_event: str, **data) -> dict:
+    """Sous-entrée télécommande (données comme ``TelecommandeFlow``)."""
+    return {
+        "data": {
+            "source": "event",
+            "entite_event": entite_event,
+            "ieee": None,
+            "actions": {"armed_away": "", "armed_night": "", "disarm": "disarm", "panic": ""},
+            "arret_autorise": False,
+            "ancienne_centrale": False,
+            "entite_pile": None,
+            **data,
+        },
+        "subentry_id": ident,
+        "subentry_type": "telecommande",
+        "title": ident.capitalize(),
+        "unique_id": None,
+    }
+
+
 def personne(
     ident: str,
     nom: str,
@@ -677,7 +697,7 @@ async def test_pile_faible_une_fois(hass, freezer):
     )
     assert panneau
     assert [e.data for e in faibles] == [
-        {"capteur": "porte", "nom": "Porte", "niveau": 15.0, "entity_id": panneau}
+        {"capteur": "porte", "appareil": "porte", "nom": "Porte", "niveau": 15.0, "entity_id": panneau}
     ]
     assert entree.runtime_data.etat_public()["piles_faibles"] == ["porte"]
     # Retour au-dessus du seuil puis nouveau franchissement : un second signal.
@@ -1310,3 +1330,72 @@ async def test_coupure_programmee_suivie_et_reprise_au_dechargement(hass, freeze
     finally:
         relache.set()
         await hass.async_block_till_done()
+
+
+async def test_niveaux_publies_et_notifies(hass, freezer):
+    pile = "sensor.porte_entree_batterie"
+    hass.states.async_set(PORTE, "off")
+    hass.states.async_set(pile, "80")
+    entree = await installer(hass, capteur("porte", PORTE, entite_pile=pile), capteur("baie", BAIE))
+    centrale = entree.runtime_data
+    assert centrale.etat_public()["piles"] == {"porte": {"niveau": 80.0, "faible": False}}
+    appels = []
+    centrale.ecouter(lambda: appels.append(1))
+    hass.states.async_set(pile, "70")  # changement sans franchir le seuil
+    await hass.async_block_till_done()
+    assert appels and centrale.etat_public()["piles"]["porte"] == {"niveau": 70.0, "faible": False}
+    hass.states.async_set(pile, "unavailable")  # pas lisible : dernier niveau gardé
+    await hass.async_block_till_done()
+    assert centrale.etat_public()["piles"]["porte"] == {"niveau": 70.0, "faible": False}
+
+
+async def test_pile_telecommande_suivie(hass, freezer):
+    pile = "sensor.alarme_sc_batterie"
+    hass.states.async_set("event.alarme_sc", "2026-12-08T19:00:00.000+00:00", {"event_type": "disarm"})
+    hass.states.async_set(pile, "100")
+    entree = await installer(hass, telecommande("sc", "event.alarme_sc", entite_pile=pile))
+    faibles = async_capture_events(hass, "alarm_management_battery_low")
+    hass.states.async_set(pile, "10")
+    await hass.async_block_till_done()
+    etat = entree.runtime_data.etat_public()
+    assert etat["telecommandes"] == {"sc": "Sc"}
+    assert etat["piles"] == {"sc": {"niveau": 10.0, "faible": True}}
+    assert etat["piles_faibles"] == ["sc"]
+    assert [(e.data["appareil"], e.data["nom"]) for e in faibles] == [("sc", "Sc")]
+    assert entree.runtime_data.journal.lire(types={"maintenance"})[0].message == "Pile faible (10 %) : Sc"
+
+
+async def test_pile_binaire_sans_pourcentage(hass, freezer):
+    pile = "binary_sensor.clavier_batterie"
+    hass.states.async_set(pile, "on")
+    entree = await installer(hass, telecommande("t", "event.t", entite_pile=pile))
+    assert entree.runtime_data.etat_public()["piles"] == {"t": {"niveau": None, "faible": True}}
+
+
+async def test_meme_pile_deux_appareils(hass, freezer):
+    pile = "sensor.commune_batterie"
+    hass.states.async_set(PORTE, "off")
+    hass.states.async_set(pile, "50")
+    entree = await installer(
+        hass, capteur("porte", PORTE, entite_pile=pile), telecommande("t", "event.t", entite_pile=pile)
+    )
+    hass.states.async_set(pile, "40")
+    await hass.async_block_till_done()
+    piles = entree.runtime_data.etat_public()["piles"]
+    assert piles["porte"]["niveau"] == piles["t"]["niveau"] == 40.0
+
+
+async def test_pile_telecommande_restauree_sans_nouveau_signal(hass, freezer, hass_storage):
+    pile = "sensor.alarme_sc_batterie"
+    hass.states.async_set(pile, "10")
+    hass_storage[CLE_ETAT] = {"version": 1, "minor_version": 1, "key": CLE_ETAT, "data": {"piles": ["sc"]}}
+    faibles = async_capture_events(hass, "alarm_management_battery_low")
+    entree = await installer(hass, telecommande("sc", "event.alarme_sc", entite_pile=pile))
+    assert entree.runtime_data.etat_public()["piles_faibles"] == ["sc"]
+    assert faibles == []
+
+
+async def test_telecommande_sans_pile_absente_des_piles(hass, freezer):
+    entree = await installer(hass, telecommande("t", "event.t"))
+    etat = entree.runtime_data.etat_public()
+    assert etat["telecommandes"] == {"t": "T"} and etat["piles"] == {}
