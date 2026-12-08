@@ -148,8 +148,9 @@ def test_rebond_marche_a_la_fermeture():
     m.capteur("entree", O, 13.0)  # rebond : réouverture en moins de 5 s
     assert m.tic(16.0) == [] and m.etat is Etat.MISE_EN_MARCHE
     assert m.prochaine_echeance() == 60.0
-    eff = m.tic(60.0)
-    assert m.etat is Etat.ABSENT and noms(eff) == ["armed"]
+    eff = m.tic(60.0)  # un seul armed ; la porte restée ouverte est réévaluée
+    assert noms(eff) == ["armed", "pending"] and m.etat is Etat.EN_ATTENTE
+    assert m.prochaine_echeance() == 90.0
 
 
 def test_fermeture_juste_avant_l_echeance_un_seul_armed():
@@ -166,7 +167,54 @@ def test_ouverture_avec_delai_de_sortie_ignoree_pendant_arming():
     m = machine(capteur("pir", TypeCapteur.MOUVEMENT))
     m.armer(Mode.ABSENT, 0.0)
     assert m.capteur("pir", O, 5.0) == [] and m.etat is Etat.MISE_EN_MARCHE
+    m.capteur("pir", F, 8.0)
     assert noms(m.tic(60.0)) == ["armed"]
+
+
+def test_capteur_immediat_pendant_mise_en_marche_declenche():
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.armer(Mode.ABSENT, 0.0)
+    eff = m.capteur("baie", O, 10.0)
+    assert m.etat is Etat.DECLENCHEE and Sirene(True, 180) in eff
+    assert evenement(eff, "triggered").donnees["capteur"] == "baie"
+    eff = m.tic(190.0)  # fin de sirène : marche acquise, baie exclue
+    assert m.etat is Etat.ABSENT and "baie" in m.exclus
+
+
+def test_fin_de_marche_capteur_ouvert_avec_delai_entree_passe_en_attente():
+    for finir in (lambda m: m.tic(60.0), lambda m: m.passer_delai(20.0)):
+        m = machine(capteur("pir", TypeCapteur.MOUVEMENT))
+        m.armer(Mode.ABSENT, 0.0)
+        m.capteur("pir", O, 10.0)  # délai de sortie : ignoré pendant arming
+        eff = finir(m)
+        assert noms(eff) == ["armed", "pending"] and m.etat is Etat.EN_ATTENTE
+    # Capteur immédiat ouvert à la fin de la marche (cas d'un retour à l'état connu).
+    m = machine(capteur("baie", TypeCapteur.FENETRE, delai_sortie=True))
+    m.armer(Mode.ABSENT, 0.0)
+    m.capteur("baie", O, 10.0)
+    eff = m.tic(60.0)
+    assert m.etat is Etat.DECLENCHEE and "triggered" in noms(eff)
+
+
+def test_fin_de_marche_capteur_ouvert_exclusion_auto_exclu():
+    m = machine(capteur("pir", TypeCapteur.MOUVEMENT, exclusion_auto=frozenset({Mode.ABSENT})))
+    m.armer(Mode.ABSENT, 0.0)
+    m.capteur("pir", O, 10.0)
+    eff = m.tic(60.0)
+    assert m.etat is Etat.ABSENT and noms(eff) == ["armed"]
+    assert evenement(eff, "armed").donnees["exclus"] == ["pir"]
+
+
+def test_porte_ouverte_marche_a_la_fermeture_permise():
+    m = machine(capteur("entree", TypeCapteur.PORTE))
+    m.capteur("entree", O, 0.0)
+    assert m.pret(Mode.ABSENT) == []
+    eff = m.armer(Mode.ABSENT, 1.0)
+    assert m.etat is Etat.MISE_EN_MARCHE and noms(eff) == ["arming"]
+    m.capteur("entree", F, 10.0)
+    eff = m.tic(15.0)
+    assert m.etat is Etat.ABSENT and noms(eff) == ["armed"]
+    assert m.exclus == set()
 
 
 # ---------------------------------------------------------------- armé
@@ -359,19 +407,24 @@ def test_injoignable_declenche_si_option():
     )
     m.capteur("baie", F, 0.0)
     m.capteur("velux", F, 0.0)
-    m.armer(Mode.NUIT, 1.0)
-    assert m.capteur("velux", EtatCapteur.INJOIGNABLE, 5.0) == []
+    m.armer(Mode.NUIT, 0.0)
+    assert m.capteur("velux", EtatCapteur.INJOIGNABLE, 0.0) == []
+    assert m.capteur("baie", EtatCapteur.INJOIGNABLE, 0.0) == []
     assert m.etat is Etat.NUIT
-    eff = m.capteur("baie", EtatCapteur.INJOIGNABLE, 10.0)
-    assert m.etat is Etat.DECLENCHEE and "triggered" in noms(eff)
+    assert m.tic(899.0) == [] and m.etat is Etat.NUIT
+    eff = m.tic(900.0)
+    assert m.etat is Etat.DECLENCHEE
+    assert noms(eff) == ["sensor_fault", "sensor_fault", "triggered"]
+    assert evenement(eff, "triggered").donnees["capteur"] == "baie"
 
 
-def test_inconnu_ne_declenche_pas_meme_avec_l_option():
+def test_injoignable_inconnu_declenche_aussi():
     m = machine(capteur("baie", TypeCapteur.FENETRE, si_injoignable=True))
     m.capteur("baie", F, 0.0)
-    m.armer(Mode.NUIT, 1.0)
+    m.armer(Mode.NUIT, 0.0)
     assert m.capteur("baie", EtatCapteur.INCONNU, 10.0) == []
-    assert m.etat is Etat.NUIT
+    eff = m.tic(910.0)
+    assert m.etat is Etat.DECLENCHEE and noms(eff) == ["sensor_fault", "triggered"]
 
 
 # --------------------------------------------------------------- groupes
@@ -425,11 +478,13 @@ def test_pret():
         capteur("pir", TypeCapteur.MOUVEMENT),
         capteur("velux", TypeCapteur.FENETRE, ouvert_permis=True),
         capteur("fuite", TypeCapteur.ENVIRONNEMENT),
+        capteur("entree", TypeCapteur.PORTE),
     )
     assert m.pret(Mode.ABSENT) == []
-    for ident in ("baie", "pir", "velux", "fuite"):
+    for ident in ("baie", "pir", "velux", "fuite", "entree"):
         m.capteur(ident, O, 0.0)
-    assert m.pret(Mode.ABSENT) == ["baie"]  # pir : délai de sortie ; velux : ouvert permis
+    # pir : délai de sortie ; velux : ouvert permis ; entree : marche à la fermeture
+    assert m.pret(Mode.ABSENT) == ["baie"]
     assert m.pret(Mode.NUIT) == ["baie"]
     m.capteur("baie", F, 1.0)
     assert m.pret(Mode.NUIT) == []
@@ -486,6 +541,7 @@ def test_toujours_actif_injoignable_sans_alerte_ni_sirene():
     m.armer(Mode.NUIT, 1.0)
     assert m.capteur("fumee", EtatCapteur.INJOIGNABLE, 5.0) == []
     assert m.prochaine_echeance() == 905.0  # seule la supervision court
+    assert noms(m.tic(905.0)) == ["sensor_fault"] and m.etat is Etat.NUIT
 
 
 def test_groupe_hors_fenetre_sans_tic_intermediaire():
@@ -497,3 +553,42 @@ def test_groupe_hors_fenetre_sans_tic_intermediaire():
     m.capteur("a", O, 10.0)
     assert noms(m.capteur("b", O, 75.0)) == ["group_first"]  # fenêtre close à 70
     assert m.etat is Etat.NUIT
+
+
+
+def test_intrusion_pendant_panique_en_marche_declenche_apres():
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.armer(Mode.NUIT, 0.0)
+    m.panique(10.0)  # jusqu'à 190
+    assert m.capteur("baie", O, 20.0) == []
+    eff = m.tic(190.0)
+    assert m.etat is Etat.DECLENCHEE and Sirene(False) not in eff
+    assert Sirene(True, 180) in eff and "triggered" in noms(eff)
+    assert m.declencheurs == ["baie"]
+
+
+def test_second_capteur_pendant_declenchement_dans_declencheurs():
+    m = machine(capteur("baie", TypeCapteur.FENETRE), capteur("velux", TypeCapteur.FENETRE))
+    m.armer(Mode.NUIT, 0.0)
+    m.capteur("baie", O, 10.0)
+    assert m.capteur("velux", O, 20.0) == []
+    assert m.declencheurs == ["baie", "velux"] and m.etat is Etat.DECLENCHEE
+
+
+def test_retour_radio_en_ouvert_n_est_pas_une_activation():
+    m = machine(
+        capteur("baie", TypeCapteur.FENETRE, ouvert_permis=True),
+        capteur("a", TypeCapteur.FENETRE, groupe="g"),
+    )
+    m.capteur("baie", O, 0.0)
+    m.armer(Mode.NUIT, 1.0)
+    for t in (10.0, 12.0):  # deux coupures radio, fenêtre toujours ouverte
+        assert m.capteur("baie", EtatCapteur.INJOIGNABLE, t) == []
+        assert m.capteur("baie", O, t + 1) == []
+    assert m.etat is Etat.NUIT
+    assert noms(m.capteur("a", O, 20.0)) == ["group_first"]
+    m.capteur("a", EtatCapteur.INJOIGNABLE, 100.0)
+    assert m.capteur("a", O, 101.0) == []  # pas de faux group_first
+    m.capteur("baie", F, 200.0)
+    m.capteur("baie", O, 201.0)  # vraie réouverture
+    assert m.etat is Etat.DECLENCHEE

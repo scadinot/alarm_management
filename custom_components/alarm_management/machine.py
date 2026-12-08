@@ -239,6 +239,9 @@ class Machine:
         self.declencheurs: list[str] = []
         # Dernier état connu de chaque capteur.
         self.etats: dict[str, EtatCapteur] = {}
+        # Dernier état réel (ouvert ou fermé) : un retour en ligne n'est ni une
+        # ouverture ni une fermeture.
+        self._reels: dict[str, EtatCapteur] = {}
         # Début de la période injoignable / inconnue en cours, par capteur.
         self.injoignables_depuis: dict[str, float] = {}
         # Capteurs dont le défaut (sensor_fault) a été signalé.
@@ -253,6 +256,8 @@ class Machine:
         self._fin_incendie: float | None = None
         # Capteurs « ouvert permis » dont la 1re activation sera ignorée.
         self._permis: set[str] = set()
+        # Capteurs activés pendant une panique, réévalués à sa fin.
+        self._pendant_panique: set[str] = set()
         # Groupes ouverts : groupe -> (1er capteur, instant de son activation).
         self._groupes: dict[str, tuple[str, float]] = {}
 
@@ -290,10 +295,9 @@ class Machine:
         }
         self.mode = mode
         self.par = par
-        self._permis = {c.ident for c in self._surveilles(mode) if c.ouvert_permis}
         delai = 0 if sans_delai else reglage.delai_sortie
         if delai <= 0:
-            return self._finir_marche()
+            return self._finir_marche(maintenant)
         self.etat = Etat.MISE_EN_MARCHE
         self.echeance = maintenant + delai
         return [Evenement(EV_ARMING, {"mode": mode.value, "delai": delai, "par": par})]
@@ -306,6 +310,7 @@ class Machine:
             if self._ouvert(c.ident)
             and not c.delai_sortie
             and not c.ouvert_permis
+            and not c.marche_fermeture
             and mode not in c.exclusion_auto
         )
 
@@ -324,18 +329,38 @@ class Machine:
             {"mode": mode.value, "raison": raison, "capteurs": capteurs},
         )
 
-    def _finir_marche(self) -> list[Effet]:
-        """Passe à l'état armé du mode choisi."""
-        assert self.mode is not None
-        self.etat = _ETAT_DU_MODE[self.mode]
+    def _finir_marche(self, maintenant: float) -> list[Effet]:
+        """Passe à l'état armé du mode choisi, puis réévalue les capteurs ouverts.
+
+        Un capteur surveillé encore ouvert est exclu s'il a « exclusion
+        automatique » pour ce mode, sinon il suit les règles normales (attente
+        ou déclenchement) ; un « ouvert permis » ouvert consomme ainsi son jeton.
+        """
+        mode = self.mode
+        assert mode is not None
+        self.etat = _ETAT_DU_MODE[mode]
         self.echeance = None
         self._fin_rebond = None
-        return [
+        self._permis = {c.ident for c in self._surveilles(mode) if c.ouvert_permis}
+        ouverts = sorted(
+            (
+                c
+                for c in self._surveilles(mode)
+                if self._ouvert(c.ident) and c.ident not in self.exclus
+            ),
+            key=lambda c: c.ident,
+        )
+        self.exclus |= {c.ident for c in ouverts if mode in c.exclusion_auto}
+        effets: list[Effet] = [
             Evenement(
                 EV_ARMED,
-                {"mode": self.mode.value, "par": self.par, "exclus": sorted(self.exclus)},
+                {"mode": mode.value, "par": self.par, "exclus": sorted(self.exclus)},
             )
         ]
+        for c in ouverts:
+            if c.ident not in self.exclus:
+                effets += self._activation(c, maintenant)
+        return effets
 
     # ------------------------------------------------------------------- arrêt
 
@@ -361,6 +386,7 @@ class Machine:
         self._fin_rebond = None
         self._fin_incendie = None
         self._permis = set()
+        self._pendant_panique = set()
         self._groupes = {}
         effets: list[Effet] = []
         if sirene_en_cours:
@@ -394,7 +420,14 @@ class Machine:
         assert self._avant_panique is not None
         self.etat, self.mode, self.echeance, self.par = self._avant_panique
         self._avant_panique = None
-        suite = self._echeance_principale(maintenant)
+        suite: list[Effet] = []
+        # Capteurs activés pendant la panique et toujours actifs : règles normales.
+        for ident in sorted(self._pendant_panique):
+            c = self.capteurs[ident]
+            if self._ouvert(ident) or (c.si_injoignable and ident in self.en_defaut):
+                suite += self._activation(c, maintenant)
+        self._pendant_panique = set()
+        suite += self._echeance_principale(maintenant)
         if any(isinstance(e, Sirene) for e in suite):
             return suite  # la suite a déjà réglé la sirène
         return self._relais_sirene(maintenant) + suite
@@ -419,12 +452,15 @@ class Machine:
                 self.en_defaut.discard(ident)
                 effets.append(Evenement(EV_SENSOR_RESTORED, {"capteur": ident, "nom": c.nom}))
 
-        if etat is EtatCapteur.OUVERT:
+        # Seules comptent les vraies transitions entre ouvert et fermé : un
+        # retour en ligne dans l'état réel précédent n'est ni une ouverture ni
+        # une fermeture. « Déclencher si injoignable » passe par la supervision.
+        reel = self._reels.get(ident)
+        if etat in (EtatCapteur.OUVERT, EtatCapteur.FERME):
+            self._reels[ident] = etat
+        if etat is EtatCapteur.OUVERT and reel is not EtatCapteur.OUVERT:
             effets += self._activation(c, maintenant)
-        elif etat is EtatCapteur.INJOIGNABLE and c.si_injoignable and not c.toujours_actif:
-            effets += self._activation(c, maintenant)
-        elif etat is EtatCapteur.FERME and precedent is EtatCapteur.OUVERT:
-            # Seule une vraie fermeture compte (pas un retour en ligne).
+        elif etat is EtatCapteur.FERME and reel is EtatCapteur.OUVERT:
             effets += self._fermeture(c, maintenant)
         return effets
 
@@ -439,18 +475,24 @@ class Machine:
         """Activation d'un capteur (ouverture, ou injoignable avec l'option)."""
         if c.toujours_actif:
             return self._alerte_technique(c, maintenant)
-        if self.etat is Etat.MISE_EN_MARCHE:
-            # Rien ne déclenche pendant le délai de sortie ; une réouverture
-            # annule l'anti-rebond de la marche à la fermeture.
-            if c.marche_fermeture:
-                self._fin_rebond = None
+        if self._avant_panique is not None:
+            self._pendant_panique.add(c.ident)  # réévalué à la fin de la panique
             return []
-        if self.etat not in _ETATS_ARMES and self.etat is not Etat.EN_ATTENTE:
-            return []  # arrêtée ou déclenchée (intrusion ou panique)
+        if self.etat is Etat.ARRETEE:
+            return []
         assert self.mode is not None
         if self.mode not in c.modes or c.ident in self.exclus:
             return []
-        if c.ident in self._permis:
+        if self.etat is Etat.DECLENCHEE:
+            self.declencheurs.append(c.ident)  # la sirène sonne déjà
+            return []
+        if self.etat is Etat.MISE_EN_MARCHE:
+            if c.marche_fermeture:
+                self._fin_rebond = None  # réouverture : l'anti-rebond repart à zéro
+                return []
+            if c.delai_sortie or c.ouvert_permis:
+                return []  # réévalué à la fin de la marche
+        elif c.ident in self._permis:
             self._permis.discard(c.ident)
             return []  # 1re activation après la marche : ignorée
         if c.groupe is not None:
@@ -464,7 +506,7 @@ class Machine:
                 return [Evenement(EV_GROUP_FIRST, {"groupe": c.groupe, "capteur": c.ident})]
             del self._groupes[c.groupe]  # second capteur du groupe : règles normales
 
-        if c.delai_entree:
+        if c.delai_entree and self.etat is not Etat.MISE_EN_MARCHE:
             if self.etat is Etat.EN_ATTENTE:
                 self.declencheurs.append(c.ident)
                 return []  # l'attente en cours continue
@@ -547,7 +589,7 @@ class Machine:
     def passer_delai(self, maintenant: float) -> list[Effet]:
         """Court-circuite le délai de sortie en cours (service ``skip_delay``)."""
         if self.etat is Etat.MISE_EN_MARCHE:
-            return self._finir_marche()
+            return self._finir_marche(maintenant)
         return []
 
     def tic(self, maintenant: float) -> list[Effet]:
@@ -563,7 +605,7 @@ class Machine:
         if self._fin_rebond is not None and maintenant >= self._fin_rebond:
             self._fin_rebond = None
             if self.etat is Etat.MISE_EN_MARCHE:
-                effets += self._finir_marche()
+                effets += self._finir_marche(maintenant)
         if self.echeance is not None and maintenant >= self.echeance:
             if self._avant_panique is not None:
                 effets += self._fin_panique(maintenant)
@@ -576,7 +618,7 @@ class Machine:
         if self.echeance is None or maintenant < self.echeance:
             return []
         if self.etat is Etat.MISE_EN_MARCHE:
-            return self._finir_marche()
+            return self._finir_marche(maintenant)
         if self.etat is Etat.EN_ATTENTE:
             dernier = self.declencheurs[-1] if self.declencheurs else None
             return self._declencher(dernier, maintenant)
@@ -590,10 +632,11 @@ class Machine:
         for ident, debut in self.injoignables_depuis.items():
             if ident in self.en_defaut or maintenant < debut + self.reglages.supervision:
                 continue
+            c = self.capteurs[ident]
             self.en_defaut.add(ident)
-            effets.append(
-                Evenement(EV_SENSOR_FAULT, {"capteur": ident, "nom": self.capteurs[ident].nom})
-            )
+            effets.append(Evenement(EV_SENSOR_FAULT, {"capteur": ident, "nom": c.nom}))
+            if c.si_injoignable and not c.toujours_actif:
+                effets += self._activation(c, maintenant)  # spec § 5.3
         return effets
 
     def prochaine_echeance(self) -> float | None:
