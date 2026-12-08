@@ -6,6 +6,9 @@ la couche HA (``centrale.py``). La couche HA programme un réveil à
 ``prochaine_echeance()`` et appelle ``tic()`` ; après ``tic(t)``, la prochaine
 échéance est toujours absente ou postérieure à ``t``.
 
+Au redémarrage, ``Machine.restaurer(instantane(), ...)`` reprend l'état
+persisté, puis ``demarrer()`` ouvre la stabilisation (spec § 5.11).
+
 Effets
 ------
 * ``Sirene(marche, duree)`` : allumer (avec durée) ou couper la sirène.
@@ -225,6 +228,14 @@ _ETAT_DU_MODE = {
 _ETATS_ARMES = frozenset(_ETAT_DU_MODE.values())
 
 
+def _valeur(mode: Mode | None) -> str | None:
+    return None if mode is None else mode.value
+
+
+def _mode(valeur: str | None) -> Mode | None:
+    return None if valeur is None else Mode(valeur)
+
+
 class Machine:
     """Machine d'états de la centrale."""
 
@@ -260,6 +271,143 @@ class Machine:
         self._pendant_panique: set[str] = set()
         # Groupes ouverts : groupe -> (1er capteur, instant de son activation).
         self._groupes: dict[str, tuple[str, float]] = {}
+        # Fin de la stabilisation au démarrage ; ``None`` hors stabilisation.
+        self._fin_stabilisation: float | None = None
+        # Attente interrompue par un redémarrage, déclenchée par ``demarrer``.
+        self._attente_interrompue = False
+
+    # ------------------------------------------------------------ persistance
+
+    def instantane(self) -> dict[str, Any]:
+        """État à persister, en JSON pur (spec § 5.11).
+
+        L'anti-rebond et les groupes ouverts, fenêtres courtes, ne sont pas
+        conservés.
+        """
+        avant = self._avant_panique
+        return {
+            "etat": self.etat.value,
+            "mode": _valeur(self.mode),
+            "echeance": self.echeance,
+            "par": self.par,
+            "exclus": sorted(self.exclus),
+            "declencheurs": list(self.declencheurs),
+            "avant_panique": None
+            if avant is None
+            else {
+                "etat": avant[0].value,
+                "mode": _valeur(avant[1]),
+                "echeance": avant[2],
+                "par": avant[3],
+            },
+            "injoignables_depuis": dict(self.injoignables_depuis),
+            "reels": {ident: etat.value for ident, etat in sorted(self._reels.items())},
+            "en_defaut": sorted(self.en_defaut),
+            "permis": sorted(self._permis),
+            "pendant_panique": sorted(self._pendant_panique),
+            "fin_incendie": self._fin_incendie,
+        }
+
+    @classmethod
+    def restaurer(
+        cls,
+        donnees: Mapping[str, Any],
+        reglages: Reglages,
+        capteurs: Mapping[str, Capteur],
+        maintenant: float,
+    ) -> Machine:
+        """Machine reprise d'un ``instantane()`` au redémarrage (spec § 5.11).
+
+        Un mode armé est restauré ; une mise en marche reprend son délai de
+        sortie en entier ; une attente devient un déclenchement (sirène et
+        événement émis par ``demarrer``) ; un déclenchement ou une panique
+        gardent leur échéance, traitée à la fin de la stabilisation si elle est
+        passée. Un capteur disparu de la configuration est ignoré partout.
+        """
+        m = cls(reglages, capteurs)
+
+        def connus(idents: list[str]) -> set[str]:
+            return {i for i in idents if i in capteurs}
+
+        m.etat = Etat(donnees["etat"])
+        m.mode = _mode(donnees["mode"])
+        m.echeance = donnees["echeance"]
+        m.par = donnees["par"]
+        m.exclus = connus(donnees["exclus"])
+        m.declencheurs = [i for i in donnees["declencheurs"] if i in capteurs]
+        if (avant := donnees["avant_panique"]) is not None:
+            m._avant_panique = (
+                Etat(avant["etat"]),
+                _mode(avant["mode"]),
+                avant["echeance"],
+                avant["par"],
+            )
+        m.injoignables_depuis = {
+            i: t for i, t in donnees["injoignables_depuis"].items() if i in capteurs
+        }
+        m._reels = {i: EtatCapteur(e) for i, e in donnees["reels"].items() if i in capteurs}
+        m.en_defaut = connus(donnees["en_defaut"])
+        m._permis = connus(donnees["permis"])
+        m._pendant_panique = connus(donnees["pendant_panique"])
+        m._fin_incendie = donnees["fin_incendie"]
+
+        if m.etat is Etat.MISE_EN_MARCHE:
+            assert m.mode is not None
+            m.echeance = maintenant + reglages.modes[m.mode].delai_sortie
+        elif m.etat is Etat.EN_ATTENTE:
+            assert m.mode is not None
+            m.etat = Etat.DECLENCHEE
+            m.echeance = maintenant + reglages.modes[m.mode].duree_sirene
+            m._attente_interrompue = True
+        return m
+
+    def demarrer(
+        self, maintenant: float, etats: Mapping[str, EtatCapteur], *, fin: float
+    ) -> list[Effet]:
+        """Démarrage : stabilisation jusqu'à ``fin`` (spec § 5.11).
+
+        Enregistre l'état des capteurs et relance la sirène d'un déclenchement,
+        d'une panique ou d'un incendie encore en cours. Jusqu'à ``fin`` la
+        machine est gelée : un capteur met à jour son état connu sans rien
+        décider et ``tic`` n'agit pas ; à ``fin``, tous les capteurs sont
+        réévalués, puis les échéances passées sont traitées.
+        """
+        for ident, etat in etats.items():
+            if ident in self.capteurs:
+                self._noter(ident, etat)
+        self._fin_stabilisation = fin
+        if self._attente_interrompue:
+            self._attente_interrompue = False
+            dernier = self.declencheurs[-1] if self.declencheurs else None
+            return self._declencher(dernier, maintenant)
+        relais = self._relais_sirene(maintenant)
+        return [] if relais == [Sirene(False)] else relais
+
+    def _reevaluer(self, maintenant: float) -> list[Effet]:
+        """Fin de stabilisation : réévalue tous les capteurs selon leurs règles.
+
+        Un capteur hors ligne (ou sans état connu) relève de la supervision à
+        partir de ``maintenant`` : le temps d'arrêt de HA ne compte pas. Un
+        capteur actif suit les règles normales d'activation (délai d'entrée,
+        exclusions, jeton « ouvert permis », panique) ; un toujours actif
+        ouvert ouvre son alerte.
+        """
+        effets: list[Effet] = []
+        for ident in sorted(self.capteurs):
+            c = self.capteurs[ident]
+            if self.etats.get(ident, EtatCapteur.INCONNU) in _HORS_LIGNE:
+                if ident not in self.en_defaut:
+                    self.injoignables_depuis[ident] = maintenant
+            else:
+                effets += self._en_ligne(c)
+            actif = (
+                self._reels.get(ident) is EtatCapteur.OUVERT
+                if c.toujours_actif
+                else self._ouvert(ident)
+            )
+            if actif:
+                effets += self._activation(c, maintenant)
+        return effets
 
     # ------------------------------------------------------------------ marche
 
@@ -445,29 +593,40 @@ class Machine:
         precedent = self.etats.get(ident)
         if c is None or etat is precedent:
             return []
-        self.etats[ident] = etat
-        effets: list[Effet] = []
+        reel = self._reels.get(ident)
+        self._noter(ident, etat)
+        if self._fin_stabilisation is not None:
+            return []  # stabilisation : état connu seulement, rien n'est décidé
 
         # Supervision : période hors ligne continue.
+        effets: list[Effet] = []
         if etat in _HORS_LIGNE:
             self.injoignables_depuis.setdefault(ident, maintenant)
         else:
-            self.injoignables_depuis.pop(ident, None)
-            if ident in self.en_defaut:
-                self.en_defaut.discard(ident)
-                effets.append(Evenement(EV_SENSOR_RESTORED, {"capteur": ident, "nom": c.nom}))
+            effets += self._en_ligne(c)
 
         # Seules comptent les vraies transitions entre ouvert et fermé : un
         # retour en ligne dans l'état réel précédent n'est ni une ouverture ni
         # une fermeture. « Déclencher si injoignable » passe par la supervision.
-        reel = self._reels.get(ident)
-        if etat in (EtatCapteur.OUVERT, EtatCapteur.FERME):
-            self._reels[ident] = etat
         if etat is EtatCapteur.OUVERT and reel is not EtatCapteur.OUVERT:
             effets += self._activation(c, maintenant)
         elif etat is EtatCapteur.FERME and reel is EtatCapteur.OUVERT:
             effets += self._fermeture(c, maintenant)
         return effets
+
+    def _noter(self, ident: str, etat: EtatCapteur) -> None:
+        """Met à jour l'état connu et, s'il est réel, le dernier état réel."""
+        self.etats[ident] = etat
+        if etat in (EtatCapteur.OUVERT, EtatCapteur.FERME):
+            self._reels[ident] = etat
+
+    def _en_ligne(self, c: Capteur) -> list[Effet]:
+        """Capteur en ligne : fin de la période hors ligne, défaut rétabli."""
+        self.injoignables_depuis.pop(c.ident, None)
+        if c.ident not in self.en_defaut:
+            return []
+        self.en_defaut.discard(c.ident)
+        return [Evenement(EV_SENSOR_RESTORED, {"capteur": c.ident, "nom": c.nom})]
 
     def _fermeture(self, c: Capteur, maintenant: float) -> list[Effet]:
         """Fermeture : lance l'anti-rebond, consomme le jeton « ouvert permis »."""
@@ -600,6 +759,13 @@ class Machine:
     def tic(self, maintenant: float) -> list[Effet]:
         """Traite toutes les échéances atteintes."""
         effets: list[Effet] = []
+        if self._fin_stabilisation is not None:
+            if maintenant < self._fin_stabilisation:
+                return []  # machine gelée pendant la stabilisation
+            self._fin_stabilisation = None
+            # Réévaluation avant les échéances : une fin de marche passée
+            # consomme ainsi une seule fois le jeton « ouvert permis ».
+            effets += self._reevaluer(maintenant)
         effets += self._tic_supervision(maintenant)
         for groupe, (_, debut) in list(self._groupes.items()):
             if maintenant >= debut + self.reglages.fenetre_groupe:
@@ -646,6 +812,8 @@ class Machine:
 
     def prochaine_echeance(self) -> float | None:
         """Instant du prochain réveil nécessaire, ``None`` s'il n'y en a pas."""
+        if self._fin_stabilisation is not None:
+            return self._fin_stabilisation  # rien n'est traité avant
         candidates = [
             t for t in (self.echeance, self._fin_rebond, self._fin_incendie) if t is not None
         ]
