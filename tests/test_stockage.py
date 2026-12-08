@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from custom_components.alarm_management.centrale import message_code_faux
 from custom_components.alarm_management.stockage import (
     CLE_ETAT,
     CLE_JOURNAL,
@@ -109,9 +110,12 @@ async def test_journal_masque_invisible_puis_demasque(hass, hass_storage):
 
 async def test_journal_ne_contient_jamais_de_code(hass, hass_storage):
     j = Journal(hass)
-    # Contrat avec centrale.message_code_faux() (Task 8) : le message ne porte
-    # que la source et l'effet, jamais le code saisi.
-    j.ajouter(entree(0, type="code", message="Code erroné sur le clavier Salon", par="clavier"))
+    # Contrat avec centrale.message_code_faux() : le message ne porte que la
+    # source et l'effet, jamais le code saisi (la fonction ne le reçoit pas).
+    source = "clavier:00:11:22:33:44:55:66:77"
+    message = message_code_faux(source)
+    assert message == f"Code erroné (source : {source})"
+    j.ajouter(entree(0, type="code", message=message, par=source))
     await j.async_ecrire_maintenant()
     assert "482916" not in json.dumps(hass_storage[CLE_JOURNAL])
 

@@ -1,0 +1,684 @@
+"""Centrale : liaison entre Home Assistant et la machine d'états.
+
+La centrale lit la configuration (options et sous-entrées), restaure l'état
+persisté, transmet à la machine les changements des capteurs et les commandes,
+applique ses effets (événements, journal, sirènes), tient une seule minuterie
+sur ``prochaine_echeance()`` et persiste l'instantané après chaque changement.
+
+Un même verrou sérialise tous les appels à la machine et au vérificateur de
+codes (dont la vérification ``scrypt`` passe par l'exécuteur). Un code n'est
+jamais écrit : ni au journal, ni dans les événements, ni dans les traces.
+Une contrainte n'est jamais publiée sur le bus : seule une entrée masquée du
+journal la garde, avec une clé d'alerte unique (spec § 5.4).
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+import math
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any
+from uuid import uuid4
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    CoreState,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    callback,
+)
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_point_in_utc_time,
+    async_track_state_change_event,
+)
+from homeassistant.helpers.start import async_at_started
+from homeassistant.util import dt as dt_util
+
+from .capteurs import SuiviPiles, horodatage_event, impulsion, normaliser
+from .codes import Personne, Resultat, Verificateur
+from .const import (
+    CONF_ARRET_PERMIS,
+    CONF_CODE,
+    CONF_CONTRAINTE,
+    CONF_DELAI_ENTREE_PROPRE,
+    CONF_ENTITE,
+    CONF_ENTITE_PERSONNE,
+    CONF_ENTITE_PILE,
+    CONF_EXCLUSION_AUTO,
+    CONF_GROUPE,
+    CONF_INCENDIE,
+    CONF_MARCHE_FERMETURE,
+    CONF_MODES_CAPTEUR,
+    CONF_NOTIFY,
+    CONF_OUVERT_PERMIS,
+    CONF_SEUIL_PILE,
+    CONF_SI_INJOIGNABLE,
+    CONF_SIRENES,
+    CONF_TELEPHONE,
+    CONF_TOUJOURS_ACTIF,
+    CONF_TYPE,
+    CONF_UTILISE_DELAI_ENTREE,
+    CONF_UTILISE_DELAI_SORTIE,
+    DOMAIN,
+    SOUS_ENTREE_CAPTEUR,
+    SOUS_ENTREE_PERSONNE,
+)
+from .machine import (
+    EV_DURESS,
+    EV_FAILED_TO_ARM,
+    Capteur,
+    Effet,
+    Etat,
+    EtatCapteur,
+    Evenement,
+    Machine,
+    Mode,
+    Reglages,
+    Sirene,
+    TypeCapteur,
+)
+from .sirene import DUREE_ESSAI, Sirenes
+from .stockage import Entree, Journal, Stockage
+
+_LOGGER = logging.getLogger(__name__)
+
+STABILISATION = 30.0  # secondes après la fin du démarrage de HA
+STABILISATION_MAX = 120.0  # au plus, après la mise en place
+
+EV_WRONG_CODE = "wrong_code"
+EV_BATTERY_LOW = "battery_low"
+
+# Types des entrées du journal.
+J_MODE = "mode"
+J_ALERTE = "alerte"
+J_CAPTEUR = "capteur"
+J_CODE = "code"
+J_SIRENE = "sirene"
+J_MAINTENANCE = "maintenance"
+J_SYSTEME = "systeme"
+
+# Raisons de refus d'une commande (en plus de celles de la machine).
+REFUS_CODE_FAUX = "code_faux"
+REFUS_BLOQUE = "bloque"
+REFUS_NON_PERMIS = "not_allowed"
+REFUS_CODE_REQUIS = "code_requis"
+
+NOMS_MODES = {Mode.ABSENT: "Absent", Mode.NUIT: "Nuit", Mode.VACANCES: "Vacances"}
+
+_ERREURS_RESTAURATION = (AssertionError, AttributeError, KeyError, TypeError, ValueError)
+
+
+def message_code_faux(source: str) -> str:
+    """Message de journal d'un code erroné : la source seulement, jamais le code."""
+    return f"Code erroné (source : {source})"
+
+
+def _capteurs(entry: ConfigEntry) -> tuple[dict[str, Capteur], dict[str, str], dict[str, str]]:
+    """Capteurs configurés, leurs entités et leurs entités de pile, par sous-entrée."""
+    capteurs: dict[str, Capteur] = {}
+    entites: dict[str, str] = {}
+    piles: dict[str, str] = {}
+    for sous in entry.subentries.values():
+        if sous.subentry_type != SOUS_ENTREE_CAPTEUR:
+            continue
+        d = sous.data
+        ident = sous.subentry_id
+        capteurs[ident] = Capteur(
+            ident=ident,
+            nom=sous.title,
+            type=TypeCapteur(d[CONF_TYPE]),
+            modes=frozenset(Mode(m) for m in d[CONF_MODES_CAPTEUR]),
+            delai_sortie=bool(d[CONF_UTILISE_DELAI_SORTIE]),
+            delai_entree=bool(d[CONF_UTILISE_DELAI_ENTREE]),
+            delai_entree_propre=d.get(CONF_DELAI_ENTREE_PROPRE),
+            toujours_actif=bool(d[CONF_TOUJOURS_ACTIF]),
+            ouvert_permis=bool(d[CONF_OUVERT_PERMIS]),
+            marche_fermeture=bool(d[CONF_MARCHE_FERMETURE]),
+            exclusion_auto=frozenset(Mode(m) for m in d[CONF_EXCLUSION_AUTO]),
+            si_injoignable=bool(d[CONF_SI_INJOIGNABLE]),
+            groupe=d.get(CONF_GROUPE),
+            incendie=bool(d.get(CONF_INCENDIE, False)),
+        )
+        entites[ident] = d[CONF_ENTITE]
+        if pile := d.get(CONF_ENTITE_PILE):
+            piles[ident] = pile
+    return capteurs, entites, piles
+
+
+def _personnes(entry: ConfigEntry) -> list[Personne]:
+    return [
+        Personne(
+            ident=sous.subentry_id,
+            nom=sous.title,
+            empreinte=sous.data.get(CONF_CODE),
+            empreinte_contrainte=sous.data.get(CONF_CONTRAINTE),
+            arret_permis=bool(sous.data.get(CONF_ARRET_PERMIS, False)),
+            entite_personne=sous.data.get(CONF_ENTITE_PERSONNE),
+            notify=sous.data.get(CONF_NOTIFY),
+            telephone=sous.data.get(CONF_TELEPHONE),
+        )
+        for sous in entry.subentries.values()
+        if sous.subentry_type == SOUS_ENTREE_PERSONNE
+    ]
+
+
+class Centrale:
+    """Centrale d'alarme d'une entrée (``entry.runtime_data``)."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self._hass = hass
+        self._entry = entry
+        options = entry.options
+        self._reglages = Reglages.depuis_options(options)
+        self._capteurs, self._entites, self.entites_piles = _capteurs(entry)
+        self._personnes = _personnes(entry)
+        self.seuil_pile = float(options[CONF_SEUIL_PILE])
+        self._machine = Machine(self._reglages, self._capteurs)
+        self._verificateur = Verificateur(self._personnes)
+        self._stockage = Stockage(hass)
+        self._journal = Journal(hass)
+        self._sirenes = Sirenes(
+            hass,
+            list(options[CONF_SIRENES]),
+            self._reglages.rodage,
+            journaliser=lambda message: self._journaliser(J_SIRENE, message),
+        )
+        self._piles = SuiviPiles(hass, self)
+        self._verrou = asyncio.Lock()
+        self._debut = 0.0
+        self._demarree = False  # machine.demarrer appelé
+        self._arretee = False  # entrée déchargée
+        self._minuterie: CALLBACK_TYPE | None = None
+        self._desabonnements: list[CALLBACK_TYPE] = []
+        self._ecouteurs: list[Callable[[], None]] = []
+        self._horodatages: dict[str, str] = {}  # dernier horodatage des entités event
+        self._dernier_evenement: dict[str, Any] | None = None
+        # Raison du dernier refus d'async_armer / async_desarmer.
+        self.dernier_refus: dict[str, Any] | None = None
+
+    # ------------------------------------------------------------- propriétés
+
+    @property
+    def machine(self) -> Machine:
+        return self._machine
+
+    @property
+    def journal(self) -> Journal:
+        return self._journal
+
+    # ------------------------------------------------------ démarrage, arrêt
+
+    async def async_demarrer(self) -> None:
+        """Restaure l'état puis démarre la machine (stabilisation, spec § 5.11).
+
+        HA déjà démarré (rechargement) : fin de stabilisation à maintenant +
+        30 s. Sinon la machine démarre à la fin du démarrage de HA (fin + 30 s),
+        au plus tard à mise en place + 90 s (fin à + 120 s). Avant, aucun
+        changement de capteur n'est transmis et aucune minuterie n'est posée.
+        """
+        await self._journal.async_charger()
+        donnees = await self._stockage.async_charger()
+        self._debut = self._maintenant()
+        self._restaurer(donnees, self._debut)
+        if self._hass.state is CoreState.running:
+            await self._async_lancer(self._debut + STABILISATION)
+            return
+        self._desabonnements.append(async_at_started(self._hass, self._async_ha_demarre))
+        self._desabonnements.append(
+            async_call_later(
+                self._hass, STABILISATION_MAX - STABILISATION, self._async_attente_ecoulee
+            )
+        )
+
+    async def _async_ha_demarre(self, _hass: HomeAssistant) -> None:
+        fin = min(self._maintenant() + STABILISATION, self._debut + STABILISATION_MAX)
+        await self._async_lancer(fin)
+
+    async def _async_attente_ecoulee(self, _maintenant: datetime) -> None:
+        await self._async_lancer(self._debut + STABILISATION_MAX)
+
+    async def _async_lancer(self, fin: float) -> None:
+        """Appelle ``machine.demarrer`` (une seule fois) et ouvre les écoutes."""
+        async with self._section():
+            if self._demarree or self._arretee:
+                return
+            self._demarree = True
+            maintenant = self._maintenant()
+            etats: dict[str, EtatCapteur] = {}
+            for ident, entite in self._entites.items():
+                state = self._hass.states.get(entite)
+                etats[ident] = normaliser(state)
+                if (horodatage := horodatage_event(state)) is not None:
+                    self._horodatages[entite] = horodatage
+            effets = self._machine.demarrer(maintenant, etats, fin=fin)
+            if self._entites:
+                self._desabonnements.append(
+                    async_track_state_change_event(
+                        self._hass, sorted(set(self._entites.values())), self._changement_capteur
+                    )
+                )
+            self._piles.demarrer()
+            await self._appliquer(effets)
+
+    async def async_arreter(self) -> None:
+        """Déchargement : écoutes et minuteries annulées, état écrit tout de suite."""
+        self._arretee = True
+        for desabonner in self._desabonnements:
+            desabonner()
+        self._desabonnements.clear()
+        self._piles.arreter()
+        self._annuler_minuterie()
+        self._sirenes.arreter()
+        async with self._verrou:  # attend la fin d'un appel en cours
+            await self._stockage.async_ecrire_maintenant(self._instantane())
+            await self._journal.async_ecrire_maintenant()
+        self._ecouteurs.clear()
+
+    def _restaurer(self, donnees: Mapping[str, Any], maintenant: float) -> None:
+        """Reprend l'instantané ; données illisibles : centrale neuve, à l'arrêt."""
+        if not donnees:
+            return  # premier démarrage
+        try:
+            self._verificateur.restaurer(donnees.get("verificateur", {}))
+        except _ERREURS_RESTAURATION:
+            self._verificateur = Verificateur(self._personnes)
+            self._signaler_restauration("compteurs de codes illisibles, remis à zéro")
+        if (machine := donnees.get("machine")) is not None:
+            try:
+                self._machine = Machine.restaurer(
+                    machine, self._reglages, self._capteurs, maintenant
+                )
+            except _ERREURS_RESTAURATION:
+                self._machine = Machine(self._reglages, self._capteurs)
+                self._signaler_restauration("état illisible, centrale remise à l'arrêt")
+        self._piles.restaurer(donnees.get("piles"))
+
+    def _signaler_restauration(self, message: str) -> None:
+        # Aucune donnée enregistrée n'est reprise dans la trace ni le journal.
+        _LOGGER.warning("Restauration de la centrale : %s", message)
+        self._journaliser(J_SYSTEME, f"Restauration : {message}")
+
+    # ------------------------------------------------------------- commandes
+
+    async def async_armer(
+        self,
+        mode: Mode,
+        *,
+        code: str | None,
+        source: str,
+        forcer: bool = False,
+        sans_delai: bool = False,
+    ) -> bool:
+        """Mise en marche ; un code donné est vérifié (la personne devient l'auteur)."""
+        async with self._section():
+            self.dernier_refus = None
+            if self._arretee:
+                return False
+            par = source
+            if code:
+                resultat = await self._async_verifier(code, source)
+                if resultat is None:
+                    return False
+                assert resultat.personne is not None
+                par = resultat.personne.nom
+            effets = self._machine.armer(
+                mode, self._maintenant(), par=par, forcer=forcer, sans_delai=sans_delai
+            )
+            await self._appliquer(effets)
+            for effet in effets:
+                if isinstance(effet, Evenement) and effet.nom == EV_FAILED_TO_ARM:
+                    self._refuser(effet.donnees["raison"], effet.donnees["capteurs"])
+                    return False
+            return True
+
+    async def async_desarmer(
+        self, *, code: str | None, source: str, sans_code_par: str | None = None
+    ) -> bool:
+        """Arrêt avec code ; sans code seulement pour ``sans_code_par`` (télécommande
+        autorisée, vérifiée par l'appelant)."""
+        async with self._section():
+            self.dernier_refus = None
+            if self._arretee:
+                return False
+            if sans_code_par is not None:
+                await self._appliquer(
+                    self._machine.desarmer(self._maintenant(), par=sans_code_par)
+                )
+                return True
+            if not code:
+                self._refuser(REFUS_CODE_REQUIS)
+                return False
+            resultat = await self._async_verifier(code, source)
+            if resultat is None:
+                return False
+            personne = resultat.personne
+            assert personne is not None
+            if not personne.arret_permis:
+                self._refuser(REFUS_NON_PERMIS)
+                self._journaliser(
+                    J_CODE, f"Arrêt refusé : {personne.nom} n'a que la marche", par=personne.nom
+                )
+                return False
+            await self._appliquer(
+                self._machine.desarmer(
+                    self._maintenant(), par=personne.nom, contrainte=resultat.contrainte
+                )
+            )
+            return True
+
+    async def async_panique(self, *, par: str) -> None:
+        await self._executer(lambda t: self._machine.panique(t, par=par))
+
+    async def async_passer_delai(self) -> None:
+        await self._executer(self._machine.passer_delai)
+
+    async def async_exclure(self, ident: str, exclure: bool) -> None:
+        """Exclusion manuelle d'un capteur (gardée jusqu'à l'arrêt), ou réintégration."""
+        async with self._section():
+            capteur = self._capteurs.get(ident)
+            if capteur is None or self._arretee:
+                return
+            self._journaliser(
+                J_CAPTEUR,
+                f"{capteur.nom} exclu" if exclure else f"{capteur.nom} réintégré",
+                capteur=ident,
+            )
+            await self._appliquer(self._machine.exclure(ident, exclure, self._maintenant()))
+
+    async def async_essai_sirene(self) -> bool:
+        """Essai de 2 s ; refusé pendant une vraie sirène (elle serait coupée)."""
+        async with self._section():
+            if self._arretee:
+                return False
+            if self._machine.sirene_en_cours:
+                self._journaliser(J_SIRENE, "Essai de sirène refusé : sirène en cours")
+                return False
+            self._journaliser(J_SIRENE, f"Essai de sirène ({DUREE_ESSAI} s)")
+            await self._sirenes.async_essai()
+            return True
+
+    async def _async_verifier(self, code: str, source: str) -> Resultat | None:
+        """Vérifie un code (scrypt dans l'exécuteur) ; ``None`` et refus noté sinon.
+
+        Une source bloquée (ou un clavier en attente) est refusée sans dire si
+        le code était bon ; un code faux émet ``wrong_code`` avec la source.
+        """
+        resultat = await self._hass.async_add_executor_job(
+            self._verificateur.verifier, source, code, self._maintenant()
+        )
+        if resultat.bloque or resultat.attente > 0:
+            self._refuser(REFUS_BLOQUE)
+            self._journaliser(J_CODE, f"Essai de code refusé, source bloquée ({source})")
+            return None
+        if resultat.personne is None:
+            self._refuser(REFUS_CODE_FAUX)
+            message = message_code_faux(source)
+            horodatage = self._journaliser(J_CODE, message, par=source)
+            self._emettre(EV_WRONG_CODE, {"source": source}, message, horodatage)
+            return None
+        return resultat
+
+    def _refuser(self, raison: str, capteurs: list[str] | None = None) -> None:
+        self.dernier_refus = {"raison": raison, "capteurs": list(capteurs or [])}
+
+    # --------------------------------------------------------- état public
+
+    def etat_public(self) -> dict[str, Any]:
+        """État pour les entités et le panneau ; aucune contrainte n'y figure."""
+        m = self._machine
+        delai = None
+        if m.etat in (Etat.MISE_EN_MARCHE, Etat.EN_ATTENTE) and m.echeance is not None:
+            delai = max(0, math.ceil(m.echeance - self._maintenant()))
+        return {
+            "etat": m.etat.value,
+            "mode": None if m.mode is None else m.mode.value,
+            "par": m.par,
+            "delai_restant": delai,
+            "rodage": self._reglages.rodage,
+            "capteurs": {i: c.nom for i, c in sorted(self._capteurs.items())},
+            "capteurs_ouverts": sorted(
+                i for i, e in m.etats.items() if e is EtatCapteur.OUVERT
+            ),
+            "capteurs_exclus": sorted(m.exclus),
+            "capteurs_injoignables": sorted(
+                i
+                for i, e in m.etats.items()
+                if e in (EtatCapteur.INJOIGNABLE, EtatCapteur.INCONNU)
+            ),
+            "piles_faibles": self._piles.instantane(),
+            "dernier_evenement": None
+            if self._dernier_evenement is None
+            else dict(self._dernier_evenement),
+        }
+
+    @callback
+    def ecouter(self, rappel: Callable[[], None]) -> Callable[[], None]:
+        """Appelle ``rappel`` après chaque changement ; renvoie le désabonnement."""
+        self._ecouteurs.append(rappel)
+
+        @callback
+        def desabonner() -> None:
+            if rappel in self._ecouteurs:
+                self._ecouteurs.remove(rappel)
+
+        return desabonner
+
+    # ------------------------------------------------------------- piles
+
+    @callback
+    def signaler_pile(self, ident: str, niveau: float | None, *, faible: bool) -> None:
+        """Appelé par ``SuiviPiles`` à chaque franchissement du seuil."""
+        if faible:
+            nom = self._capteurs[ident].nom
+            texte = "faible" if niveau is None else f"faible ({niveau:g} %)"
+            message = f"Pile {texte} : {nom}"
+            horodatage = self._journaliser(J_MAINTENANCE, message, capteur=ident)
+            self._emettre(
+                EV_BATTERY_LOW,
+                {"capteur": ident, "nom": nom, "niveau": niveau},
+                message,
+                horodatage,
+            )
+        if not self._verrou.locked():  # sinon, la section en cours s'en charge
+            self._persister()
+            self._notifier()
+
+    # --------------------------------------------------------- capteurs
+
+    @callback
+    def _changement_capteur(self, event: Event[EventStateChangedData]) -> None:
+        entite = event.data["entity_id"]
+        nouveau = event.data["new_state"]
+        idents = [i for i, e in self._entites.items() if e == entite]
+        detection = impulsion(nouveau, self._horodatages.get(entite))
+        if (horodatage := horodatage_event(nouveau)) is not None:
+            self._horodatages[entite] = horodatage
+        etat = normaliser(nouveau)
+
+        def appliquer(maintenant: float) -> list[Effet]:
+            effets: list[Effet] = []
+            for ident in idents:
+                if detection:  # entité event : ouverture suivie aussitôt d'une fermeture
+                    effets += self._machine.capteur(ident, EtatCapteur.OUVERT, maintenant)
+                effets += self._machine.capteur(ident, etat, maintenant)
+            return effets
+
+        self._entry.async_create_task(
+            self._hass, self._executer(appliquer), f"{DOMAIN} capteur {entite}"
+        )
+
+    # --------------------------------------------------- exécution, effets
+
+    @asynccontextmanager
+    async def _section(self) -> AsyncIterator[None]:
+        """Section sous verrou ; à la sortie : persistance, minuterie, écouteurs."""
+        async with self._verrou:
+            try:
+                yield
+            finally:
+                if not self._arretee:
+                    self._persister()
+                    self._reprogrammer()
+                    self._notifier()
+
+    async def _executer(self, action: Callable[[float], list[Effet]]) -> None:
+        async with self._section():
+            if self._arretee:
+                return
+            await self._appliquer(action(self._maintenant()))
+
+    async def _appliquer(self, effets: list[Effet]) -> None:
+        """Événements (journal, bus) puis sirènes, dans l'ordre des effets."""
+        for effet in effets:
+            if isinstance(effet, Evenement):
+                self._publier(effet)
+        for effet in effets:
+            if isinstance(effet, Sirene):
+                if effet.marche:
+                    await self._sirenes.async_marche(effet.duree)
+                else:
+                    await self._sirenes.async_arret()
+
+    def _publier(self, evenement: Evenement) -> None:
+        donnees = evenement.donnees
+        if evenement.nom == EV_DURESS:
+            # Jamais sur le bus ni dans l'état public : journal masqué seulement,
+            # avec une clé d'alerte unique (reprise par les alertes du lot 2).
+            self._journaliser(
+                J_ALERTE,
+                "Arrêt sous contrainte",
+                par=donnees.get("par"),
+                masque=True,
+                alerte=uuid4().hex,
+            )
+            return
+        type_, message = self._decrire(evenement)
+        horodatage = self._journaliser(
+            type_, message, par=donnees.get("par"), capteur=donnees.get("capteur")
+        )
+        self._emettre(evenement.nom, donnees, message, horodatage)
+
+    def _emettre(
+        self, nom: str, donnees: Mapping[str, Any], message: str, horodatage: str
+    ) -> None:
+        """Événement ``alarm_management_<nom>`` avec l'entité du panneau d'alarme."""
+        self._hass.bus.async_fire(
+            f"{DOMAIN}_{nom}", {**donnees, "entity_id": self._panneau()}
+        )
+        self._dernier_evenement = {"type": nom, "message": message, "horodatage": horodatage}
+
+    def _panneau(self) -> str | None:
+        return er.async_get(self._hass).async_get_entity_id(
+            "alarm_control_panel", DOMAIN, f"{self._entry.entry_id}_alarme"
+        )
+
+    def _journaliser(
+        self,
+        type_: str,
+        message: str,
+        *,
+        par: str | None = None,
+        capteur: str | None = None,
+        masque: bool = False,
+        alerte: str | None = None,
+    ) -> str:
+        horodatage = dt_util.utcnow().isoformat()
+        self._journal.ajouter(
+            Entree(horodatage, type_, message, par, capteur, masque=masque, alerte=alerte)
+        )
+        return horodatage
+
+    def _nom(self, ident: str | None) -> str:
+        capteur = self._capteurs.get(ident) if ident is not None else None
+        return capteur.nom if capteur is not None else "capteur inconnu"
+
+    def _decrire(self, evenement: Evenement) -> tuple[str, str]:
+        """Type de journal et message lisible d'un événement de la machine."""
+        d = evenement.donnees
+        mode = NOMS_MODES.get(Mode(d["mode"])) if d.get("mode") else None
+        match evenement.nom:
+            case "arming":
+                return J_MODE, f"Mise en marche {mode} (délai {d['delai']} s)"
+            case "armed":
+                exclus = ", ".join(self._nom(i) for i in d["exclus"])
+                return J_MODE, f"Marche {mode}" + (f", exclus : {exclus}" if exclus else "")
+            case "failed_to_arm":
+                raisons = {
+                    "capteurs_ouverts": "ouverts : "
+                    + ", ".join(self._nom(i) for i in d["capteurs"]),
+                    "mode_inactif": "mode inactif",
+                    "etat_incompatible": "centrale déjà en marche",
+                }
+                return J_MODE, f"Mise en marche {mode} refusée, {raisons.get(d['raison'], d['raison'])}"
+            case "disarmed":
+                return J_MODE, f"Arrêt par {d['par']}" if d.get("par") else "Arrêt"
+            case "panic":
+                return J_ALERTE, "Panique"
+            case "pending":
+                return J_ALERTE, f"Intrusion : {self._nom(d['capteur'])}, délai d'entrée {d['delai']} s"
+            case "triggered":
+                libelles = {"intrusion": "Déclenchement", "incendie": "Incendie", "fuite": "Fuite"}
+                return J_ALERTE, f"{libelles[d['categorie']]} : {self._nom(d['capteur'])}"
+            case "rearmed":
+                return J_MODE, f"Fin de sirène, retour en marche {mode}"
+            case "sensor_fault":
+                return J_CAPTEUR, f"Capteur injoignable : {self._nom(d['capteur'])}"
+            case "sensor_restored":
+                return J_CAPTEUR, f"Capteur rétabli : {self._nom(d['capteur'])}"
+            case "group_first":
+                return J_CAPTEUR, f"Groupe {d['groupe']} : {self._nom(d['capteur'])} seul, sans déclenchement"
+        return J_SYSTEME, evenement.nom
+
+    # ------------------------------------------- persistance, minuterie
+
+    def _instantane(self) -> dict[str, Any]:
+        return copy.deepcopy(
+            {
+                "machine": self._machine.instantane(),
+                "verificateur": self._verificateur.instantane(),
+                "piles": self._piles.instantane(),
+            }
+        )
+
+    def _persister(self) -> None:
+        self._stockage.planifier(self._instantane())
+
+    def _notifier(self) -> None:
+        for rappel in list(self._ecouteurs):
+            try:
+                rappel()
+            except Exception:  # noqa: BLE001 - un écouteur ne bloque pas la centrale
+                _LOGGER.exception("Écouteur de la centrale en échec")
+
+    def _reprogrammer(self) -> None:
+        """Une seule minuterie, sur ``prochaine_echeance()`` (après le démarrage)."""
+        self._annuler_minuterie()
+        if not self._demarree or self._arretee:
+            return
+        echeance = self._machine.prochaine_echeance()
+        if echeance is not None:
+            self._minuterie = async_track_point_in_utc_time(
+                self._hass, self._async_reveil, dt_util.utc_from_timestamp(echeance)
+            )
+
+    def _annuler_minuterie(self) -> None:
+        if self._minuterie is not None:
+            self._minuterie()
+            self._minuterie = None
+
+    async def _async_reveil(self, instant: datetime) -> None:
+        self._minuterie = None
+        # Au moins l'instant programmé : une horloge en retard ne reboucle pas.
+        cible = instant.timestamp()
+        await self._executer(lambda t: self._machine.tic(max(t, cible)))
+
+    @staticmethod
+    def _maintenant() -> float:
+        return dt_util.utcnow().timestamp()
