@@ -820,9 +820,30 @@ async def test_clavier_renvoi_perime_ecarte(hass, freezer):
     assert centrale.machine.etat is Etat.NUIT
 
 
+async def test_clavier_renvoi_en_attente_ne_part_pas_apres_l_arret(hass, freezer):
+    """Revue s1 : un renvoi en attente derrière un appel ZHA lent ne part plus
+    une fois les commandes arrêtées (déchargement) ; l'appel en cours se termine."""
+    relache = asyncio.Event()
+    finis = services_lents(hass, relache)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    centrale = entree.runtime_data
+    try:
+        assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+        for _ in range(5):
+            await asyncio.sleep(0)  # alarm_arm_night en cours
+        assert await centrale.async_desarmer(code=CODE_A, source="panneau")  # en attente
+        centrale._commandes.arreter()
+    finally:
+        relache.set()
+        await hass.async_block_till_done()
+    assert finis == ["alarm_disarm", "alarm_arm_night"]  # l'arrêt en attente n'est pas parti
+
+
 async def test_clavier_renvoi_ancien_en_echec_garde_le_plus_recent(hass, freezer):
-    """Un renvoi plus ancien qui échoue après un renvoi plus récent n'efface
-    pas la mémoire de ce dernier."""
+    """Un renvoi qui échoue alors qu'un renvoi plus récent attend son tour
+    n'efface pas la mémoire de ce dernier, qui part ensuite."""
     retour = Retour(hass)
     relache = asyncio.Event()
 

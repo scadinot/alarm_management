@@ -147,6 +147,7 @@ class Commandes:
         self._envoye: dict[str, _Renvoi] = {}
         # Un verrou par clavier : ses renvois passent l'un après l'autre.
         self._verrous: dict[str, asyncio.Lock] = {}
+        self._arrete = False  # commandes arrêtées (déchargement) : plus de renvoi
         # Échos attendus par clavier : [clé, fin] ; fin None tant que l'appel court.
         self._echos: dict[str, list[list[Any]]] = {}
 
@@ -181,10 +182,15 @@ class Commandes:
 
     @callback
     def arreter(self) -> None:
-        """Ferme toutes les écoutes (sans effet si déjà fait ou jamais démarré)."""
+        """Ferme toutes les écoutes (sans effet si déjà fait ou jamais démarré).
+
+        Les renvois au clavier en attente deviennent périmés : ils ne partent
+        plus (un appel déjà en cours se termine, il n'est pas annulé)."""
         for desabonner in self._desabonnements:
             desabonner()
         self._desabonnements.clear()
+        self._arrete = True
+        self._envoye.clear()
 
     # ------------------------------------------------------------- réception
 
@@ -398,8 +404,8 @@ class Commandes:
         (un autre a été demandé depuis) n'est pas envoyé."""
         verrou = self._verrous.setdefault(ieee, asyncio.Lock())
         async with verrou:
-            if self._envoye.get(ieee) is not renvoi:
-                return  # périmé : seul le dernier état demandé compte
+            if self._arrete or self._envoye.get(ieee) is not renvoi:
+                return  # périmé (ou centrale déchargée) : seul le dernier état compte
             echo: list[Any] = [cle, None]  # attendu tant que l'appel court
             self._echos.setdefault(ieee, []).append(echo)
             await self._async_appeler(ieee, clavier, service, echo, renvoi)
