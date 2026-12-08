@@ -74,7 +74,7 @@
               "rodage": "Mode rodage"
             },
             "data_description": {
-              "rodage": "Sirène inhibée et alertes envoyées à vous seul, pendant que l'ancienne centrale reste en service."
+              "rodage": "Sirène inhibée (un déclenchement, une panique ou un essai sont seulement inscrits au journal) et état déclenché non renvoyé au clavier, pendant que l'ancienne centrale reste en service. Aucune alerte à distance en 0.1.0 : elles arrivent avec le lot 2 et iront alors à vous seul pendant le rodage."
             }
           }
         }
@@ -102,7 +102,7 @@
           },
           "data_description": {
             "code": "4 à 12 chiffres. Laisser vide pour un contact à prévenir, sans droit de commande.",
-            "contrainte": "Facultatif. Arrête normalement mais prévient discrètement les autres personnes.",
+            "contrainte": "Facultatif. Arrête exactement comme le code normal et n'inscrit qu'une entrée masquée au journal. Personne n'est prévenu en 0.1.0 : l'alerte discrète aux autres personnes arrive avec le lot 2.",
             "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
             "notify": "Par exemple notify.mobile_app_telephone.",
             "telephone": "Numéro français ou international, enregistré au format 0033…."

@@ -74,7 +74,7 @@
               "rodage": "Break-in mode"
             },
             "data_description": {
-              "rodage": "Siren muted and alerts sent to you only, while the old alarm panel stays in service."
+              "rodage": "Siren muted (a trigger, panic or test is only written to the log) and the triggered state is not sent to the keypad, while the old alarm panel stays in service. No remote alerts in 0.1.0: they come with lot 2 and will then go to you only during break-in."
             }
           }
         }
@@ -102,7 +102,7 @@
           },
           "data_description": {
             "code": "4 to 12 digits. Leave empty for a contact to notify without any command right.",
-            "contrainte": "Optional. Disarms normally but silently alerts the other people.",
+            "contrainte": "Optional. Disarms exactly like the normal code and only writes a hidden entry to the log. Nobody is alerted in 0.1.0: the silent alert to the other people comes with lot 2.",
             "arret_permis": "Otherwise this person can only arm. Always off without a code.",
             "notify": "For example notify.mobile_app_phone.",
             "telephone": "French or international number, stored as 0033…."
