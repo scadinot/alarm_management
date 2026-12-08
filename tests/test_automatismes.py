@@ -396,3 +396,55 @@ async def test_retour_a_la_maison_annule_depuis_une_zone(hass: HomeAssistant) ->
     assert len(retraits(a)) == 1 and len(retraits(b)) == 1
     await action(hass, ABSENT)
     assert centrale(entree).machine.etat is Etat.ARRETEE
+
+
+# --- Ruling 27 : seul un vrai départ depuis la maison compte ----------------------------
+
+
+async def test_tous_deja_absents_a_l_installation_rien(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entree, a, b = await deux_personnes(hass, "not_home", "not_home", marche_auto_minutes=1)
+    await hass.async_block_till_done()
+    await avancer(hass, freezer, 120)
+    assert not a and not b
+    assert centrale(entree).machine.etat is Etat.ARRETEE
+
+
+async def test_inconnu_vers_not_home_rien(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entree, a, b = await deux_personnes(hass, "unknown", "unknown", marche_auto_minutes=1)
+    await etat(hass, "person.a", "not_home")
+    await etat(hass, "person.b", "not_home")
+    await avancer(hass, freezer, 120)
+    assert not a and not b
+    assert centrale(entree).machine.etat is Etat.ARRETEE
+
+
+async def test_home_vers_not_home_pour_le_dernier_propose(hass: HomeAssistant) -> None:
+    _, a, b = await deux_personnes(hass, "not_home", "home")
+    assert not a
+    await etat(hass, "person.b", "not_home")
+    assert len(propositions(a)) == 1 and len(propositions(b)) == 1
+
+
+async def test_marche_auto_avec_une_personne_indisponible_arme(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entree, _a, _b = await deux_personnes(hass, marche_auto_minutes=1)
+    await tous_partent(hass)
+    await etat(hass, "person.b", "unavailable")
+    await avancer(hass, freezer, 61)
+    assert centrale(entree).machine.mode is Mode.ABSENT
+
+
+async def test_dechargement_retire_les_propositions(hass: HomeAssistant) -> None:
+    entree, a, b = await deux_personnes(hass)
+    await tous_partent(hass)
+    assert not retraits(a)
+    await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+    for envois in (a, b):
+        assert len(retraits(envois)) == 1
+        assert retraits(envois)[0].data["data"]["tag"] == propositions(envois)[0].data["data"]["tag"]

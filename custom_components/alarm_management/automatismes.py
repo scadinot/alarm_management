@@ -127,7 +127,8 @@ class Automatismes:
             desabonner()
         self._desabonnements.clear()
         self._annuler_minuterie()
-        self._propositions.clear()
+        for tag in list(self._propositions):
+            self._retirer(tag)  # le téléphone ne garde pas un bouton mort
         self._depart_en_cours = False
 
     # ------------------------------------------------------------- présence
@@ -153,7 +154,8 @@ class Automatismes:
         ancien = event.data["old_state"]
         if (
             _parti(nouveau.state)
-            and (ancien is None or not _parti(ancien.state))
+            and ancien is not None
+            and ancien.state == STATE_HOME  # vrai départ : démarrage et états neutres exclus
             and not self._depart_en_cours
             and self._tous_partis()
             and self._centrale.machine.etat is Etat.ARRETEE
@@ -175,7 +177,7 @@ class Automatismes:
         self._minuterie = None
         if (
             self._depart_en_cours
-            and self._tous_partis()
+            and not self._quelqu_un_chez_soi()  # les états neutres ne bloquent pas
             and self._centrale.machine.etat is Etat.ARRETEE
         ):
             self._finir_depart()
