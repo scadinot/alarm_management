@@ -466,3 +466,34 @@ def test_panique_pendant_un_declenchement():
     eff = m.tic(70.0)
     assert m.etat is Etat.DECLENCHEE and eff == [Sirene(True, 110)]
     verifier_echeance(m, 70.0)
+
+
+# ------------------------------------------------------- cas limites
+
+
+def test_retour_d_injoignable_a_ferme_n_est_pas_une_fermeture():
+    m = machine(capteur("entree", TypeCapteur.PORTE))
+    m.armer(Mode.ABSENT, 0.0)  # échéance 60
+    m.capteur("entree", EtatCapteur.INJOIGNABLE, 10.0)
+    m.capteur("entree", F, 11.0)  # retour en ligne, pas une fermeture
+    assert m.prochaine_echeance() == 60.0
+    assert m.tic(16.0) == [] and m.etat is Etat.MISE_EN_MARCHE
+
+
+def test_toujours_actif_injoignable_sans_alerte_ni_sirene():
+    m = machine(capteur("fumee", TypeCapteur.ENVIRONNEMENT, incendie=True, si_injoignable=True))
+    m.capteur("fumee", F, 0.0)
+    m.armer(Mode.NUIT, 1.0)
+    assert m.capteur("fumee", EtatCapteur.INJOIGNABLE, 5.0) == []
+    assert m.prochaine_echeance() == 905.0  # seule la supervision court
+
+
+def test_groupe_hors_fenetre_sans_tic_intermediaire():
+    m = machine(
+        capteur("a", TypeCapteur.FENETRE, groupe="g"),
+        capteur("b", TypeCapteur.FENETRE, groupe="g"),
+    )
+    m.armer(Mode.NUIT, 0.0)
+    m.capteur("a", O, 10.0)
+    assert noms(m.capteur("b", O, 75.0)) == ["group_first"]  # fenêtre close à 70
+    assert m.etat is Etat.NUIT

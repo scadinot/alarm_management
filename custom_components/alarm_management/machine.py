@@ -421,9 +421,10 @@ class Machine:
 
         if etat is EtatCapteur.OUVERT:
             effets += self._activation(c, maintenant)
-        elif etat is EtatCapteur.INJOIGNABLE and c.si_injoignable:
+        elif etat is EtatCapteur.INJOIGNABLE and c.si_injoignable and not c.toujours_actif:
             effets += self._activation(c, maintenant)
-        elif etat is EtatCapteur.FERME:
+        elif etat is EtatCapteur.FERME and precedent is EtatCapteur.OUVERT:
+            # Seule une vraie fermeture compte (pas un retour en ligne).
             effets += self._fermeture(c, maintenant)
         return effets
 
@@ -454,7 +455,11 @@ class Machine:
             return []  # 1re activation après la marche : ignorée
         if c.groupe is not None:
             premier = self._groupes.get(c.groupe)
-            if premier is None or premier[0] == c.ident:
+            if (
+                premier is None
+                or premier[0] == c.ident
+                or maintenant >= premier[1] + self.reglages.fenetre_groupe
+            ):
                 self._groupes[c.groupe] = (c.ident, maintenant)
                 return [Evenement(EV_GROUP_FIRST, {"groupe": c.groupe, "capteur": c.ident})]
             del self._groupes[c.groupe]  # second capteur du groupe : règles normales
