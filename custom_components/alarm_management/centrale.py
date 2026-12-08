@@ -92,7 +92,7 @@ from .machine import (
     TypeCapteur,
 )
 from .sirene import DUREE_ESSAI, Sirenes
-from .stockage import Entree, Journal, Stockage
+from .stockage import Entree, EtatIllisible, Journal, Stockage
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -249,9 +249,15 @@ class Centrale:
         transmis et aucune minuterie n'est posée.
         """
         await self._journal.async_charger()
-        donnees = await self._stockage.async_charger()
         self._debut = self._maintenant()
-        self._restaurer(donnees, self._debut)
+        try:
+            donnees = await self._stockage.async_charger()
+        except EtatIllisible:
+            # Pas un premier démarrage : l'état est perdu, la centrale repart à
+            # l'arrêt et le dit (aucune donnée lue n'est reprise).
+            self._signaler_etat_illisible()
+        else:
+            self._restaurer(donnees, self._debut)
         # Écoutées dès maintenant : une commande précoce démarre la machine (_section).
         await self._commandes.async_demarrer()
         await self._automatismes.async_demarrer()
@@ -333,14 +339,18 @@ class Centrale:
                 )
             except _ERREURS_RESTAURATION:
                 self._machine = Machine(self._reglages, self._capteurs)
-                self._signaler_restauration("état illisible, centrale remise à l'arrêt")
-                persistent_notification.async_create(
-                    self._hass,
-                    MESSAGE_RESTAURATION,
-                    title="Alarme",
-                    notification_id=NOTIFICATION_RESTAURATION,
-                )
+                self._signaler_etat_illisible()
         self._piles.restaurer(donnees.get("piles"))
+
+    def _signaler_etat_illisible(self) -> None:
+        """Centrale remise à l'arrêt : trace, journal et notification persistante."""
+        self._signaler_restauration("état illisible, centrale remise à l'arrêt")
+        persistent_notification.async_create(
+            self._hass,
+            MESSAGE_RESTAURATION,
+            title="Alarme",
+            notification_id=NOTIFICATION_RESTAURATION,
+        )
 
     def _signaler_restauration(self, message: str) -> None:
         # Aucune donnée enregistrée n'est reprise dans la trace ni le journal.

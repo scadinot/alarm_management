@@ -550,6 +550,56 @@ async def test_restauration_illisible_notification_persistante(hass, freezer, ha
     assert "etat_inconnu_xyz" not in alarme[0]["message"]
 
 
+@pytest.mark.parametrize("illisible", ["exception", "pas_un_dict"])
+async def test_etat_enregistre_illisible_centrale_a_l_arret_et_notifiee(
+    hass, freezer, hass_storage, monkeypatch, caplog, illisible
+):
+    """Copilot 4841974184 : une lecture en échec ou un contenu qui n'est pas un
+    dict n'est pas un premier démarrage : centrale à l'arrêt, journal et
+    notification persistante (la même que pour une machine illisible)."""
+    from homeassistant.components import persistent_notification
+
+    from custom_components.alarm_management import stockage as module_stockage
+    from custom_components.alarm_management.centrale import MESSAGE_RESTAURATION
+
+    if illisible == "exception":
+        original = module_stockage.Store.async_load
+
+        async def load(self):
+            if self.key == CLE_ETAT:
+                raise ValueError("contenu_secret_xyz")
+            return await original(self)
+
+        monkeypatch.setattr(module_stockage.Store, "async_load", load)
+    else:
+        hass_storage[CLE_ETAT] = {
+            "version": 1,
+            "minor_version": 1,
+            "key": CLE_ETAT,
+            "data": ["contenu_secret_xyz"],
+        }
+    entree = await installer(hass)
+    centrale = entree.runtime_data
+    assert entree.state is ConfigEntryState.LOADED
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert [e.type for e in centrale.journal.lire()] == ["systeme"]
+    notifications = persistent_notification._async_get_or_create_notifications(hass)
+    alarme = [n for n in notifications.values() if n["title"] == "Alarme"]
+    assert len(alarme) == 1 and alarme[0]["message"] == MESSAGE_RESTAURATION
+    assert "illisible" in traces(caplog)
+    assert "contenu_secret_xyz" not in traces(caplog)
+
+
+async def test_etat_absent_premier_demarrage_sans_notification(hass, freezer):
+    """Pas de fichier : premier démarrage, ni journal ni notification."""
+    from homeassistant.components import persistent_notification
+
+    entree = await installer(hass)
+    assert entree.runtime_data.journal.lire() == []
+    notifications = persistent_notification._async_get_or_create_notifications(hass)
+    assert [n for n in notifications.values() if n["title"] == "Alarme"] == []
+
+
 async def test_plateforme_en_echec_arrete_la_centrale(hass, freezer, monkeypatch):
     """Ruling 32 : si la mise en place des plateformes lève, la centrale est
     arrêtée avant que l'erreur remonte (aucune écoute ni minuterie laissée)."""

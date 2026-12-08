@@ -13,6 +13,7 @@ from custom_components.alarm_management.stockage import (
     CLE_ETAT,
     CLE_JOURNAL,
     Entree,
+    EtatIllisible,
     Journal,
     Stockage,
 )
@@ -53,19 +54,24 @@ async def test_etat_absent_donne_vide(hass, hass_storage):
     assert await Stockage(hass).async_charger() == {}
 
 
-async def test_etat_illisible_donne_vide(hass, hass_storage):
+async def test_etat_pas_un_dict_est_illisible(hass, hass_storage):
+    """Copilot 4841974184 : un contenu qui n'est pas un dict n'est pas un premier
+    démarrage ; la centrale doit le savoir."""
     hass_storage[CLE_ETAT] = {"version": 1, "data": "pas un dictionnaire"}
-    assert await Stockage(hass).async_charger() == {}
+    with pytest.raises(EtatIllisible):
+        await Stockage(hass).async_charger()
 
 
-async def test_etat_exception_de_lecture_donne_vide(hass, hass_storage, monkeypatch):
+async def test_etat_exception_de_lecture_est_illisible(hass, hass_storage, monkeypatch):
     stockage = Stockage(hass)
 
     async def casse():
         raise ValueError("fichier corrompu")
 
     monkeypatch.setattr(stockage._store, "async_load", casse)
-    assert await stockage.async_charger() == {}
+    with pytest.raises(EtatIllisible) as erreur:
+        await stockage.async_charger()
+    assert "corrompu" not in str(erreur.value)
 
 
 async def test_journal_ordre_et_filtre(hass, hass_storage):

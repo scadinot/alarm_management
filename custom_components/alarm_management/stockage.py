@@ -24,6 +24,11 @@ DUREE_JOURNAL = timedelta(days=90)
 TAILLE_MAX_JOURNAL = 5000
 
 
+class EtatIllisible(Exception):
+    """L'état enregistré existe mais ne peut pas être lu (lecture en échec ou
+    contenu qui n'est pas un dictionnaire). Le message ne reprend aucune donnée."""
+
+
 class Stockage:
     """Instantanés de la machine et du vérificateur (un seul fichier)."""
 
@@ -31,12 +36,22 @@ class Stockage:
         self._store: Store[dict[str, Any]] = Store(hass, VERSION, CLE_ETAT)
 
     async def async_charger(self) -> dict[str, Any]:
-        """Instantané enregistré ; `{}` si absent, illisible ou pas un dict."""
+        """Instantané enregistré ; `{}` si absent (premier démarrage).
+
+        Lève ``EtatIllisible`` si la lecture échoue ou si le contenu n'est pas
+        un dictionnaire : ce n'est pas un premier démarrage, la centrale le
+        signale. (Un JSON corrompu est mis de côté par HA lui-même, qui le
+        signale dans les réparations et rend « absent ».)
+        """
         try:
             donnees = await self._store.async_load()
-        except Exception:  # noqa: BLE001 - fichier corrompu : on repart à vide
+        except Exception as err:  # noqa: BLE001 - toute erreur de lecture
+            raise EtatIllisible("lecture de l'état enregistré en échec") from err
+        if donnees is None:
             return {}
-        return donnees if isinstance(donnees, dict) else {}
+        if not isinstance(donnees, dict):
+            raise EtatIllisible("état enregistré qui n'est pas un dictionnaire")
+        return donnees
 
     def planifier(self, instantane: dict[str, Any]) -> None:
         """Écriture différée (1 s), regroupant les changements rapprochés."""
