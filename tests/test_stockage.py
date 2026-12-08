@@ -74,6 +74,25 @@ async def test_etat_exception_de_lecture_est_illisible(hass, hass_storage, monke
     assert "corrompu" not in str(erreur.value)
 
 
+async def test_journal_lire_purge_les_entrees_expirees(
+    hass, hass_storage, freezer: FrozenDateTimeFactory
+):
+    """Copilot 4845385651 : sans nouvel ajout ni rechargement, une entrée qui
+    dépasse 90 jours n'est plus renvoyée par lire(), et la purge est enregistrée."""
+    j = Journal(hass)
+    j.ajouter(entree(-89 * 86400, message="ancienne"))
+    j.ajouter(entree(0, message="recente"))
+    await j.async_ecrire_maintenant()
+    assert [e.message for e in j.lire()] == ["recente", "ancienne"]
+    freezer.tick(timedelta(days=2))
+    assert [e.message for e in j.lire()] == ["recente"]
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    messages = [e["message"] for e in hass_storage[CLE_JOURNAL]["data"]["entrees"]]
+    assert messages == ["recente"]
+
+
 async def test_journal_ordre_et_filtre(hass, hass_storage):
     j = Journal(hass)
     j.ajouter(entree(0, type="mode", message="a"))

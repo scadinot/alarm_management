@@ -162,7 +162,14 @@ class Journal:
         limite: int = 200,
         avec_masques: bool = False,
     ) -> list[Entree]:
-        """Entrées les plus récentes d'abord ; masquées exclues par défaut."""
+        """Entrées les plus récentes d'abord ; masquées exclues par défaut.
+
+        Les entrées de plus de 90 jours sont d'abord purgées (et la purge
+        enregistrée) : sans nouvel ajout, rien d'expiré n'est renvoyé."""
+        avant = len(self._entrees)
+        self._purger()
+        if len(self._entrees) < avant:
+            self._planifier()
         retenues = [
             e
             for e in reversed(self._entrees)
