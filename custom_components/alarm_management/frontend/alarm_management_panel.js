@@ -46,7 +46,8 @@ const STYLE = `
     border-bottom: 1px solid var(--divider-color); font-size: 20px; }
   main { max-width: 1100px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
   .colonnes { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
-  .colonnes > .carte { flex: 1 1 380px; }
+  .colonnes > .carte, .colonnes > .colonne { flex: 1 1 380px; }
+  .colonne { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
   .carte { background: var(--card-background-color); border: 1px solid var(--divider-color);
     border-radius: var(--ha-card-border-radius, 12px); padding: 20px; min-width: 0; }
   h2 { margin: 0 0 12px; font-size: 16px; font-weight: 500; }
@@ -402,8 +403,10 @@ class AlarmManagementPanel extends HTMLElement {
         ${this._rendreEtat(this._etat)}
         <div class="colonnes">
           ${this._rendreCommandes(this._etat)}
-          ${this._rendreCapteurs(this._etat)}
-          ${this._rendreTelecommandes(this._etat)}
+          <div class="colonne">
+            ${this._rendreCapteurs(this._etat)}
+            ${this._rendreTelecommandes(this._etat)}
+          </div>
         </div>
         <section class="carte" aria-labelledby="titre-journal">
           <div class="entete-carte">
