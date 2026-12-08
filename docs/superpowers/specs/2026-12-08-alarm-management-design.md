@@ -1,7 +1,7 @@
 # Alarm Management — conception
 
-*Date : 08/12/2026. Statut : brouillon, en attente de la relecture d'un
-constructeur et de la validation de l'utilisateur.*
+*Date : 08/12/2026. Statut : relue par un constructeur ; questions ouvertes
+tranchées par l'utilisateur le 08/12/2026 ; en attente de sa validation.*
 
 ## 1. Objectif et raison d'être
 
@@ -119,7 +119,14 @@ Briques déjà en place et vérifiées le 07/12/2026, que l'intégration reprend
 - **Aucun identifiant d'entité en dur** : tout se choisit dans la configuration.
 - Ne jamais renommer une entité HA existante.
 - Le matériel Zigbee (contacts, détecteurs, clavier, télécommandes, sirène)
-  **n'est pas encore choisi ni acheté** ; la sirène n'est pas encore dans HA.
+  **n'est pas encore choisi ni acheté**. La sirène actuelle (Meian, reliée à
+  l'ancienne centrale) n'est pas vue par HA et **sera remplacée** par une
+  sirène Zigbee.
+- Le serveur HA, le coordinateur Zigbee et la box sont **secourus** en cas de
+  coupure de courant (réponse de l'utilisateur, 08/12/2026) : l'intégration ne
+  gère pas la coupure elle-même ; le constructeur peut ajouter, s'il le juge
+  utile, une alerte *maintenance* sur un `binary_sensor` de coupure secteur
+  choisi dans la configuration.
 - En attendant le Zigbee, l'intégration doit fonctionner avec les **capteurs
   Meiantech actuels** (entités RFXtrx), pour la mettre au point en parallèle de
   l'ancienne centrale.
@@ -299,6 +306,9 @@ envoyée aux autres personnes de la cascade.
 ### 5.6 Sirène
 
 Entités `siren.*` (ZHA IAS WD) ou, à défaut, `switch.*` ; plusieurs possibles.
+La sirène Meian actuelle sera remplacée par une sirène Zigbee ; critère
+d'achat : exposée par ZHA comme `siren` IAS WD, avec ton et volume réglables,
+et alimentation secourue (pile ou batterie) pour sonner malgré une coupure.
 Sur `triggered` : marche pour la durée du mode, avec ton et volume si l'entité
 les offre. Bips de délai de sortie et d'entrée si la sirène ou le clavier le
 permettent. Pas de sirène pour *contrainte* ; sirène pour *panique* et
@@ -385,9 +395,13 @@ L'intégration reçoit le webhook de ha-sip-ng. Sur `incoming_call` :
   chiffre…) et le note.
 
 **Commandes par SMS** (`ETAT`, `MARCHE <code>`, `ARRET <code>`,
-`OK <code>`) depuis un numéro de personne connu, réponse par SMS. **Limite
+`OK <code>`) depuis un numéro de personne connu, réponse par SMS. Limite
 OVH : un SMS ne peut arriver au numéro court qu'en réponse à un SMS envoyé dans
-les 48 h** (voir § 9).
+les 48 h. **Décision de l'utilisateur (08/12/2026) : commandes par SMS en
+réponse seulement**, pas de numéro virtuel. Elles ne valent donc que dans les
+48 h qui suivent un SMS de l'intégration (alerte, fin d'alerte, essai) ; le
+reste du temps, la commande à distance passe par le téléphone (§ 5.8) ou
+l'application. La documentation le dit clairement.
 
 ### 5.9 Panneau et entités
 
@@ -520,16 +534,11 @@ au lot 4 si le lot 1 devient trop gros (au jugement du constructeur).
 - Bibliothèque `ovh` ou signature écrite à la main (préférer la main si elle
   évite une dépendance).
 
-## 10. Questions ouvertes
+## 10. Décisions de l'utilisateur après relecture (08/12/2026)
 
-*(complétées après la relecture du constructeur)*
-
-- **Coupure de courant** : le serveur HA, le coordinateur Zigbee et la box
-  sont-ils secourus ? Sans eux, la centrale s'éteint avec le courant.
-- **Sirène** : quel modèle ? Est-elle déjà achetée ?
-- **Commandes par SMS** : la limite des 48 h d'OVH les rend impossibles
-  « à froid » (un SMS spontané n'arrive pas au numéro court). Les garder
-  seulement en réponse, louer un numéro virtuel, ou les retirer ?
-- **Contacts de la cascade** : qui, dans quel ordre ?
-- ~~Clavier et codes~~ : **tranché le 08/12/2026**, le clavier est choisi en
-  fonction (§ 5.5).
+- **Clavier** : choisi pour transmettre le code saisi (§ 5.5).
+- **Coupure de courant** : serveur HA, coordinateur Zigbee et box secourus (§ 3).
+- **Commandes par SMS** : en réponse seulement, pas de numéro virtuel (§ 5.8).
+- **Cascade** : retenue telle que décrite (§ 5.7) ; les personnes et leur ordre
+  se saisissent dans la configuration, rien n'est figé dans le code.
+- **Sirène** : la Meian actuelle sera remplacée par une sirène Zigbee (§ 5.6).
