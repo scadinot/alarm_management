@@ -1,6 +1,7 @@
 """Capteurs : normalisation des états HA et suivi des piles (spec § 5.3)."""
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -85,6 +86,8 @@ def _pile_faible(state: State | None, seuil: float) -> tuple[bool, float | None]
     try:
         niveau = float(state.state)
     except ValueError:
+        return None
+    if not math.isfinite(niveau):  # nan / inf : illisible, et pas du JSON valide
         return None
     return niveau < seuil, niveau
 

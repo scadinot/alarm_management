@@ -1349,6 +1349,23 @@ async def test_niveaux_publies_et_notifies(hass, freezer):
     assert centrale.etat_public()["piles"]["porte"] == {"niveau": 70.0, "faible": False}
 
 
+@pytest.mark.parametrize("valeur", ["nan", "inf", "-inf"])
+async def test_niveau_non_fini_ignore(hass, freezer, valeur):
+    """Copilot 4847932375 : ``nan`` / ``inf`` sont illisibles (dernier niveau gardé,
+    aucun signal) et ne fuient pas dans l'état publié, qui reste du JSON valide."""
+    pile = "sensor.porte_entree_batterie"
+    hass.states.async_set(PORTE, "off")
+    hass.states.async_set(pile, "70")
+    entree = await installer(hass, capteur("porte", PORTE, entite_pile=pile))
+    faibles = async_capture_events(hass, "alarm_management_battery_low")
+    hass.states.async_set(pile, valeur)
+    await hass.async_block_till_done()
+    etat = entree.runtime_data.etat_public()
+    assert etat["piles"]["porte"] == {"niveau": 70.0, "faible": False}
+    assert etat["piles_faibles"] == [] and faibles == []
+    json.dumps(etat, allow_nan=False)
+
+
 async def test_pile_telecommande_suivie(hass, freezer):
     pile = "sensor.alarme_sc_batterie"
     hass.states.async_set("event.alarme_sc", "2026-12-08T19:00:00.000+00:00", {"event_type": "disarm"})
