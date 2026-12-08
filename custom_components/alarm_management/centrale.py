@@ -363,7 +363,9 @@ class Centrale:
                 return False
             personne = resultat.personne
             assert personne is not None
-            if not personne.arret_permis:
+            # Un code sous contrainte arrête toujours, comme un arrêt normal vu de
+            # l'extérieur (spec § 5.4) ; seul le code normal suit le droit d'arrêt.
+            if not personne.arret_permis and not resultat.contrainte:
                 self._refuser(REFUS_NON_PERMIS)
                 self._journaliser(
                     J_CODE, f"Arrêt refusé : {personne.nom} n'a que la marche", par=personne.nom

@@ -767,3 +767,32 @@ async def test_commande_avant_le_demarrage_de_ha(hass, freezer):
     assert centrale.machine.etats["porte"] is EtatCapteur.FERME
     await avancer(hass, freezer, 121)
     assert centrale.machine.etat is Etat.ARRETEE
+
+
+async def test_contrainte_arrete_meme_sans_droit_d_arret(hass, freezer):
+    """Ruling 19 : un code sous contrainte arrête toujours (comme un arrêt normal
+    localement), même pour une personne « marche seule » ; son code normal
+    reste refusé."""
+    entree = await installer(
+        hass,
+        personne(
+            "invite", "Invité", EMPREINTE_B, EMPREINTE_CONTRAINTE_A, arret_permis=False
+        ),
+    )
+    centrale = entree.runtime_data
+    await stabiliser(hass, freezer)
+    contrainte = async_capture_events(hass, "alarm_management_duress")
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    assert not await centrale.async_desarmer(code=CODE_B, source="panneau")
+    assert centrale.dernier_refus["raison"] == "not_allowed"
+
+    assert await centrale.async_desarmer(code=CONTRAINTE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert centrale.dernier_refus is None
+    assert contrainte == []
+    dernier = centrale.etat_public()["dernier_evenement"]
+    assert dernier["type"] == "disarmed" and dernier["message"] == "Arrêt par Invité"
+    masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
+    assert len(masquees) == 1 and masquees[0].alerte
+    assert all(not e.masque for e in centrale.journal.lire())
