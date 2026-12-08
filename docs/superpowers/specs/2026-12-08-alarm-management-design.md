@@ -358,8 +358,10 @@ s'arrête et l'inscrit. *Choix du concepteur.*
   personne ;
 - **bouton** de la notification iPhone (application authentifiée).
 
-L'**arrêt** de l'alarme avec un code valide acquitte aussi et envoie un SMS
-« fin d'alerte » à ceux qui ont déjà été prévenus. Chaque étape est inscrite au
+L'**arrêt** de l'alarme avec un code valide acquitte aussi les alertes **hors
+contrainte** et envoie un SMS « fin d'alerte » à ceux qui ont déjà été prévenus.
+Une alerte *contrainte* reste ouverte jusqu'à l'acquittement par une **autre**
+personne, selon le § 5.4. Chaque étape est inscrite au
 journal et visible dans le panneau.
 
 **Contenu** : catégorie, capteur et pièce, heure, mode (« Intrusion : Baie
