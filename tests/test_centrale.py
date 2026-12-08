@@ -1077,3 +1077,65 @@ async def test_dechargement_coupe_un_essai_en_cours(hass, freezer):
         ("switch.turn_on", {"entity_id": "switch.sirene_garage"}),
         ("switch.turn_off", {"entity_id": "switch.sirene_garage"}),
     ]
+
+
+async def test_dechargement_pendant_le_turn_on_lent_d_un_essai_coupe(hass, freezer):
+    """Copilot 4841974003 : un switch déjà allumé dont le turn_on n'a pas encore
+    répondu est coupé au déchargement (le drapeau d'essai est posé avant l'appel)."""
+    relache = asyncio.Event()
+    appels_vus: list[str] = []
+
+    async def turn_on(call):
+        appels_vus.append("on")
+        await relache.wait()
+
+    async def turn_off(call):
+        appels_vus.append("off")
+
+    hass.services.async_register("switch", "turn_on", turn_on)
+    hass.services.async_register("switch", "turn_off", turn_off)
+    sirenes = Sirenes(hass, ["switch.sirene_garage"], False)
+    try:
+        sirenes.essai()
+        for _ in range(5):
+            await asyncio.sleep(0)  # le turn_on attend sa réponse
+        assert appels_vus == ["on"]
+        await sirenes.async_arreter()
+        assert appels_vus == ["on", "off"]
+    finally:
+        relache.set()
+        await hass.async_block_till_done()
+
+
+async def test_coupure_programmee_suivie_et_reprise_au_dechargement(hass, freezer):
+    """Copilot 4841974098 : la coupure programmée d'un essai est une tâche suivie ;
+    le déchargement l'annule et l'attend, puis recoupe (essai pas encore fini)."""
+    relache = asyncio.Event()
+    appels_vus: list[str] = []
+
+    async def turn_on(call):
+        appels_vus.append("on")
+
+    async def turn_off(call):
+        appels_vus.append("off")
+        if appels_vus.count("off") == 1:
+            await relache.wait()  # seule la coupure programmée est lente
+
+    hass.services.async_register("switch", "turn_on", turn_on)
+    hass.services.async_register("switch", "turn_off", turn_off)
+    sirenes = Sirenes(hass, ["switch.sirene_garage"], False)
+    try:
+        await sirenes.async_essai()
+        assert sirenes._taches == set()
+        freezer.tick(2.5)
+        async_fire_time_changed(hass)
+        for _ in range(5):
+            await asyncio.sleep(0)  # la coupure programmée attend sa réponse
+        assert appels_vus == ["on", "off"]
+        assert len(sirenes._taches) == 1
+        await sirenes.async_arreter()
+        assert sirenes._taches == set()
+        assert appels_vus == ["on", "off", "off"]  # l'essai est recoupé
+    finally:
+        relache.set()
+        await hass.async_block_till_done()

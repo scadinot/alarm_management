@@ -34,8 +34,8 @@ class Sirenes:
     propre aux sirènes) ; les appels d'une commande partent en parallèle,
     chacun borné à 10 s, une erreur n'arrêtant que l'entité concernée.
 
-    ``marche``, ``arret`` et ``essai`` lancent la commande en tâche suivie
-    (annulée au déchargement) : la centrale n'attend jamais une sirène. En
+    ``marche``, ``arret``, ``essai`` et l'arrêt programmé lancent la commande en
+    tâche suivie (annulée au déchargement) : la centrale n'attend jamais une sirène. En
     rodage, aucun appel : une mise en marche est seulement inscrite au journal.
     Un appel en échec ou sans réponse est tracé et inscrit au journal.
     """
@@ -99,20 +99,29 @@ class Sirenes:
                 else:
                     a_couper.append(entite)
                 appels.append((domaine, "turn_on", donnees))
-            await self._appeler_tous(appels)
+            # Posé avant l'attente : un déchargement pendant un turn_on lent
+            # coupe quand même l'essai (le switch peut déjà être allumé).
             self._essai_en_cours = essai
+            await self._appeler_tous(appels)
             if duree is not None and a_couper:
                 generation = self._generation
 
-                async def _couper(_maintenant: datetime) -> None:
-                    async with self._verrou:
-                        if generation != self._generation:
-                            return  # une commande plus récente a pris la main
-                        self._arret_programme = None
-                        self._essai_en_cours = False
-                        await self._appeler_tous(_arrets(a_couper))
+                @callback
+                def _couper(_maintenant: datetime) -> None:
+                    # Coupure en tâche suivie : annulée et attendue au déchargement.
+                    self._lancer(self._async_couper(generation, a_couper))
 
                 self._arret_programme = async_call_later(self._hass, duree, _couper)
+
+    async def _async_couper(self, generation: int, entites: list[str]) -> None:
+        """Arrêt programmé ; le drapeau d'essai reste vrai jusqu'à la fin de la
+        coupure (un déchargement pendant le turn_off recoupe donc l'essai)."""
+        async with self._verrou:
+            if generation != self._generation:
+                return  # une commande plus récente a pris la main
+            self._arret_programme = None
+            await self._appeler_tous(_arrets(entites))
+            self._essai_en_cours = False
 
     async def async_arret(self) -> None:
         """Coupe toutes les sirènes (sans effet indésirable si elles le sont déjà)."""
