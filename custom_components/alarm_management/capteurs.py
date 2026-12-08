@@ -24,11 +24,11 @@ DOMAINE_EVENT = "event"
 _HORS_SERVICE = frozenset({STATE_UNAVAILABLE, STATE_UNKNOWN})
 
 
-def normaliser(state: State | None, *, inverse: bool = False) -> EtatCapteur:
+def normaliser(state: State | None) -> EtatCapteur:
     """État HA → état de capteur de la machine.
 
     Entité absente ou ``unavailable`` : injoignable ; ``unknown`` : inconnu ;
-    ``on`` : ouvert ; ``off`` : fermé (``inverse`` échange les deux). Une
+    ``on`` : ouvert ; ``off`` : fermé. Une
     entité ``event`` est au repos (fermée) quel que soit son horodatage, même
     ``unknown`` (jamais déclenchée) : la détection est l'arrivée d'un nouvel
     horodatage (``impulsion``), que la centrale traduit en ouverture suivie
@@ -39,9 +39,9 @@ def normaliser(state: State | None, *, inverse: bool = False) -> EtatCapteur:
     if state.domain == DOMAINE_EVENT:
         return EtatCapteur.FERME
     if state.state == STATE_ON:
-        return EtatCapteur.FERME if inverse else EtatCapteur.OUVERT
+        return EtatCapteur.OUVERT
     if state.state == STATE_OFF:
-        return EtatCapteur.OUVERT if inverse else EtatCapteur.FERME
+        return EtatCapteur.FERME
     return EtatCapteur.INCONNU
 
 

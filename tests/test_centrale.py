@@ -195,8 +195,6 @@ async def test_entite_absente_est_injoignable(hass, freezer):
     assert normaliser(State(PORTE, "unknown")) is EtatCapteur.INCONNU
     assert normaliser(State(PORTE, "on")) is EtatCapteur.OUVERT
     assert normaliser(State(PORTE, "off")) is EtatCapteur.FERME
-    assert normaliser(State(PORTE, "on"), inverse=True) is EtatCapteur.FERME
-    assert normaliser(State(PORTE, "off"), inverse=True) is EtatCapteur.OUVERT
     # Entité event : un horodatage déjà là est l'état de repos.
     assert normaliser(State("event.bouton", "2026-12-08T19:00:00+00:00")) is EtatCapteur.FERME
     assert normaliser(State("event.bouton", "unavailable")) is EtatCapteur.INJOIGNABLE
