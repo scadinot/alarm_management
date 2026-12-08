@@ -311,7 +311,7 @@ async def test_arret_code_faux_emet_wrong_code_sans_code(hass, freezer, caplog, 
     assert not await centrale.async_desarmer(code=CODE_FAUX, source="panneau")
     await hass.async_block_till_done()
     assert centrale.dernier_refus == {"raison": "code_faux", "capteurs": []}
-    assert [e.data for e in faux] == [{"source": "panneau", "entity_id": None}]
+    assert [e.data for e in faux] == [{"source": "panneau"}]
     assert centrale.machine.etat is Etat.NUIT
     assert centrale.journal.lire()[0].message == "Code erroné (source : panneau)"
 
@@ -734,3 +734,36 @@ async def test_verrou_capteur_traite_apres_la_verification_du_code(hass, freezer
     assert centrale.machine.etat is Etat.ARRETEE
     assert declenche == []
     assert centrale.machine.etats["baie"] is EtatCapteur.OUVERT
+
+
+async def test_commande_avant_le_demarrage_de_ha(hass, freezer):
+    """Une commande reçue avant la fin du démarrage de HA démarre d'abord la
+    machine restaurée (fin de stabilisation à mise en place + 120 s)."""
+    hass.states.async_set(PORTE, "off")
+    entree = await installer(
+        hass, capteur("porte", PORTE), personne("marie", "Marie", EMPREINTE_A)
+    )
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.ABSENT, code=None, source="panneau", sans_delai=True)
+    hass.states.async_set(PORTE, "on")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.EN_ATTENTE
+    await hass.config_entries.async_unload(entree.entry_id)
+
+    hass.set_state(CoreState.starting)
+    assert await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    centrale = entree.runtime_data
+    assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.ARRETEE
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await hass.async_block_till_done()
+    # Les capteurs sont suivis.
+    hass.states.async_set(PORTE, "off")
+    await hass.async_block_till_done()
+    assert centrale.machine.etats["porte"] is EtatCapteur.FERME
+    await avancer(hass, freezer, 121)
+    assert centrale.machine.etat is Etat.ARRETEE

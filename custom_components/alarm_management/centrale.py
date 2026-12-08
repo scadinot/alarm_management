@@ -220,8 +220,9 @@ class Centrale:
 
         HA déjà démarré (rechargement) : fin de stabilisation à maintenant +
         30 s. Sinon la machine démarre à la fin du démarrage de HA (fin + 30 s),
-        au plus tard à mise en place + 90 s (fin à + 120 s). Avant, aucun
-        changement de capteur n'est transmis et aucune minuterie n'est posée.
+        au plus tard à mise en place + 90 s (fin à + 120 s), ou dès la première
+        commande (fin à + 120 s). Avant, aucun changement de capteur n'est
+        transmis et aucune minuterie n'est posée.
         """
         await self._journal.async_charger()
         donnees = await self._stockage.async_charger()
@@ -245,27 +246,29 @@ class Centrale:
         await self._async_lancer(self._debut + STABILISATION_MAX)
 
     async def _async_lancer(self, fin: float) -> None:
-        """Appelle ``machine.demarrer`` (une seule fois) et ouvre les écoutes."""
-        async with self._section():
-            if self._demarree or self._arretee:
-                return
-            self._demarree = True
-            maintenant = self._maintenant()
-            etats: dict[str, EtatCapteur] = {}
-            for ident, entite in self._entites.items():
-                state = self._hass.states.get(entite)
-                etats[ident] = normaliser(state)
-                if (horodatage := horodatage_event(state)) is not None:
-                    self._horodatages[entite] = horodatage
-            effets = self._machine.demarrer(maintenant, etats, fin=fin)
-            if self._entites:
-                self._desabonnements.append(
-                    async_track_state_change_event(
-                        self._hass, sorted(set(self._entites.values())), self._changement_capteur
-                    )
+        """Démarre la machine (si ce n'est déjà fait) avec cette fin de stabilisation."""
+        async with self._section(fin):
+            pass
+
+    def _lancer(self, fin: float) -> list[Effet]:
+        """Sous verrou : ``machine.demarrer`` (une seule fois) et ouverture des écoutes."""
+        self._demarree = True
+        maintenant = self._maintenant()
+        etats: dict[str, EtatCapteur] = {}
+        for ident, entite in self._entites.items():
+            state = self._hass.states.get(entite)
+            etats[ident] = normaliser(state)
+            if (horodatage := horodatage_event(state)) is not None:
+                self._horodatages[entite] = horodatage
+        effets = self._machine.demarrer(maintenant, etats, fin=fin)
+        if self._entites:
+            self._desabonnements.append(
+                async_track_state_change_event(
+                    self._hass, sorted(set(self._entites.values())), self._changement_capteur
                 )
-            self._piles.demarrer()
-            await self._appliquer(effets)
+            )
+        self._piles.demarrer()
+        return effets
 
     async def async_arreter(self) -> None:
         """Déchargement : écoutes et minuteries annulées, état écrit tout de suite."""
@@ -517,10 +520,19 @@ class Centrale:
     # --------------------------------------------------- exécution, effets
 
     @asynccontextmanager
-    async def _section(self) -> AsyncIterator[None]:
-        """Section sous verrou ; à la sortie : persistance, minuterie, écouteurs."""
+    async def _section(self, fin: float | None = None) -> AsyncIterator[None]:
+        """Section sous verrou ; à la sortie : persistance, minuterie, écouteurs.
+
+        Aucun appel à la machine entre ``restaurer`` et ``demarrer`` : une
+        commande reçue avant la fin du démarrage de HA démarre d'abord la
+        machine, avec la stabilisation au plus long (``fin`` absente).
+        """
         async with self._verrou:
             try:
+                if not self._demarree and not self._arretee:
+                    if fin is None:
+                        fin = self._debut + STABILISATION_MAX
+                    await self._appliquer(self._lancer(fin))
                 yield
             finally:
                 if not self._arretee:
@@ -568,10 +580,11 @@ class Centrale:
     def _emettre(
         self, nom: str, donnees: Mapping[str, Any], message: str, horodatage: str
     ) -> None:
-        """Événement ``alarm_management_<nom>`` avec l'entité du panneau d'alarme."""
-        self._hass.bus.async_fire(
-            f"{DOMAIN}_{nom}", {**donnees, "entity_id": self._panneau()}
-        )
+        """Événement ``alarm_management_<nom>`` avec l'entité du panneau d'alarme
+        (sauf ``wrong_code``, qui ne porte que la source)."""
+        if nom != EV_WRONG_CODE:  # wrong_code : la source seulement
+            donnees = {**donnees, "entity_id": self._panneau()}
+        self._hass.bus.async_fire(f"{DOMAIN}_{nom}", dict(donnees))
         self._dernier_evenement = {"type": nom, "message": message, "horodatage": horodatage}
 
     def _panneau(self) -> str | None:
