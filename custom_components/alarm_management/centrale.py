@@ -632,17 +632,24 @@ class Centrale:
     def _appliquer(self, effets: list[Effet]) -> None:
         """Événements (journal, bus), puis sirènes en tâche suivie, hors verrou :
         la centrale n'attend jamais une sirène. Une publication en échec
-        n'empêche ni les autres ni les sirènes ; sa trace ne nomme pas
-        l'événement et n'a pas de pile d'appels (une contrainte n'y paraît pas)."""
+        n'empêche ni les autres ni les sirènes. Les échecs d'un même lot donnent
+        une seule trace, qui ne nomme pas l'événement : elle porte la pile
+        d'appels du premier échec qui n'est pas une contrainte ; l'échec d'une
+        contrainte n'y laisse ni pile ni détail (elle reste invisible)."""
+        echec = False
+        erreur: Exception | None = None
         for effet in effets:
             if isinstance(effet, Evenement):
                 try:
                     self._publier(effet)
                 except Exception as err:  # noqa: BLE001 - la sirène passe avant tout
-                    _LOGGER.error(
-                        "Publication d'un événement de la centrale en échec (%s)",
-                        type(err).__name__,
-                    )
+                    echec = True
+                    if erreur is None and effet.nom != EV_DURESS:
+                        erreur = err
+        if echec:
+            _LOGGER.error(
+                "Publication d'un événement de la centrale en échec", exc_info=erreur
+            )
         for effet in effets:
             if isinstance(effet, Sirene):
                 if effet.marche:

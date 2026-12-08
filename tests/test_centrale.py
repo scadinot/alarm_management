@@ -1057,6 +1057,65 @@ async def test_publication_en_echec_n_empeche_pas_la_sirene(hass, freezer, caplo
     assert "Publication" in traces(caplog) and "panic" not in traces(caplog)
 
 
+def _erreurs_publication(caplog) -> list:
+    return [
+        r
+        for r in caplog.records
+        if r.name.startswith("custom_components.alarm_management")
+        and "Publication" in r.getMessage()
+    ]
+
+
+async def test_publication_en_echec_tracee_avec_pile(hass, freezer, caplog):
+    """M2 : une publication en échec est tracée avec sa pile d'appels, une seule
+    ligne par lot d'effets ; un arrêt normal et un arrêt sous contrainte en
+    échec donnent le même nombre de lignes."""
+    entree = await installer(
+        hass, personne("marie", "Marie", EMPREINTE_A, EMPREINTE_CONTRAINTE_A)
+    )
+    centrale = entree.runtime_data
+    await stabiliser(hass, freezer)
+
+    def casse(_evenement):
+        raise RuntimeError("publication impossible")
+
+    centrale._publier = casse  # type: ignore[method-assign]
+    lignes = []
+    for code in (CODE_A, CONTRAINTE_A):
+        assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+        caplog.clear()
+        assert await centrale.async_desarmer(code=code, source="panneau")
+        erreurs = _erreurs_publication(caplog)
+        lignes.append(len(erreurs))
+        assert erreurs[0].exc_info is not None  # pile de l'événement disarmed
+    assert lignes == [1, 1]
+
+
+async def test_publication_contrainte_en_echec_sans_pile(hass, freezer, caplog):
+    """M2 : l'échec de la seule publication de contrainte est tracé sans pile
+    d'appels ni détail (le code sous contrainte reste invisible)."""
+    entree = await installer(
+        hass, personne("marie", "Marie", EMPREINTE_A, EMPREINTE_CONTRAINTE_A)
+    )
+    centrale = entree.runtime_data
+    await stabiliser(hass, freezer)
+    publier = centrale._publier
+
+    def casse_contrainte(evenement):
+        if evenement.nom == "duress":
+            raise RuntimeError("detail_secret_xyz")
+        publier(evenement)
+
+    centrale._publier = casse_contrainte  # type: ignore[method-assign]
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    caplog.clear()
+    assert await centrale.async_desarmer(code=CONTRAINTE_A, source="panneau")
+    erreurs = _erreurs_publication(caplog)
+    assert len(erreurs) == 1 and erreurs[0].exc_info is None
+    assert "detail_secret_xyz" not in caplog.text
+    assert "duress" not in caplog.text and "contrainte" not in caplog.text.lower()
+
+
 async def test_sirene_lente_ne_bloque_pas_l_arret(hass, freezer):
     relache = asyncio.Event()
     appels_vus = []
