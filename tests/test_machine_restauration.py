@@ -367,3 +367,28 @@ def test_fin_de_marche_pendant_stabilisation_ouvert_permis():
     assert noms(eff) == ["armed"]  # le jeton « ouvert permis » n'est consommé qu'une fois
     assert r.etat is Etat.ABSENT
     verifier_echeance(r, 1100.0)
+
+
+def test_reevaluation_ouvert_avant_arret_pas_d_activation():
+    """Ruling 11 : ouvert avant l'arrêt et toujours ouvert, ce n'est pas une
+    nouvelle activation (jeton « ouvert permis » déjà consommé)."""
+    garage = capteur("garage", TypeCapteur.PORTE, ouvert_permis=True, marche_fermeture=False)
+    m = Machine(R, tableau(garage))
+    m.capteur("garage", O, 0.0)
+    assert noms(m.armer(Mode.ABSENT, 1.0, sans_delai=True)) == ["armed"]  # jeton consommé
+    r = redemarrer(m, 1000.0)
+    assert r.demarrer(1000.0, {"garage": O}, fin=1030.0) == []
+    assert r.tic(1030.0) == []
+    assert r.etat is Etat.ABSENT
+    assert r.capteur("garage", F, 1040.0) == []
+    assert noms(r.capteur("garage", O, 1050.0)) == ["pending"]  # vraie réouverture
+
+
+def test_reevaluation_ferme_avant_arret_puis_ouvert_declenche():
+    porte = capteur("porte", TypeCapteur.PORTE)
+    m = Machine(R, tableau(porte))
+    m.capteur("porte", F, 0.0)
+    m.armer(Mode.ABSENT, 1.0, sans_delai=True)
+    r = redemarrer(m, 1000.0)
+    r.demarrer(1000.0, {"porte": O}, fin=1030.0)
+    assert noms(r.tic(1030.0)) == ["pending"]

@@ -275,6 +275,8 @@ class Machine:
         self._fin_stabilisation: float | None = None
         # Attente interrompue par un redémarrage, déclenchée par ``demarrer``.
         self._attente_interrompue = False
+        # Capteurs dont le dernier état réel persisté était ouvert (``demarrer``).
+        self._ouverts_avant_arret: set[str] = set()
 
     # ------------------------------------------------------------ persistance
 
@@ -389,6 +391,9 @@ class Machine:
         else:
             relais = self._relais_sirene(maintenant)
             effets = [] if relais == [Sirene(False)] else relais
+        self._ouverts_avant_arret = {
+            i for i, e in self._reels.items() if e is EtatCapteur.OUVERT
+        }
         for ident, etat in etats.items():
             if ident in self.capteurs:
                 self._noter(ident, etat)
@@ -403,6 +408,10 @@ class Machine:
         capteur actif suit les règles normales d'activation (délai d'entrée,
         exclusions, jeton « ouvert permis », panique) ; un toujours actif
         ouvert ouvre son alerte.
+
+        Hors mise en marche, un capteur ouvert avant l'arrêt et toujours ouvert
+        n'est pas une nouvelle activation : il avait été accepté ouvert (sauf
+        « déclencher si injoignable » en défaut, traité comme avant).
         """
         effets: list[Effet] = []
         for ident in sorted(self.capteurs):
@@ -412,13 +421,20 @@ class Machine:
                     self.injoignables_depuis[ident] = maintenant
             else:
                 effets += self._en_ligne(c)
-            actif = (
-                self._reels.get(ident) is EtatCapteur.OUVERT
-                if c.toujours_actif
-                else self._ouvert(ident)
-            )
+            reel_ouvert = self._reels.get(ident) is EtatCapteur.OUVERT
+            if c.toujours_actif:
+                actif = reel_ouvert
+            else:
+                deja_accepte = (
+                    reel_ouvert
+                    and ident in self._ouverts_avant_arret
+                    and self.etat is not Etat.MISE_EN_MARCHE
+                    and not (c.si_injoignable and ident in self.en_defaut)
+                )
+                actif = self._ouvert(ident) and not deja_accepte
             if actif:
                 effets += self._activation(c, maintenant)
+        self._ouverts_avant_arret = set()
         return effets
 
     # ------------------------------------------------------------------ marche
