@@ -360,7 +360,7 @@
         },
         "skip_delay": {
           "name": "Sans délai de sortie",
-          "description": "Met en marche immédiatement, sans délai de sortie."
+          "description": "Met en marche immédiatement, sans délai de sortie. Refusé tant qu'une porte (marche à la fermeture) ou un capteur à délai de sortie est ouvert."
         }
       }
     },
@@ -376,7 +376,7 @@
     },
     "skip_delay": {
       "name": "Passer le délai",
-      "description": "Termine tout de suite le délai de sortie ou d'entrée en cours."
+      "description": "Termine tout de suite le délai de sortie en cours (le délai d'entrée n'est pas concerné). Refusé tant qu'une porte (marche à la fermeture) ou un capteur à délai de sortie est ouvert : le délai continue."
     },
     "test_siren": {
       "name": "Essai de sirène",

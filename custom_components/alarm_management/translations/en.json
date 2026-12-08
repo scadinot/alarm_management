@@ -360,7 +360,7 @@
         },
         "skip_delay": {
           "name": "Skip exit delay",
-          "description": "Arm immediately, without exit delay."
+          "description": "Arm immediately, without exit delay. Refused while a door (arm on close) or an exit-delay sensor is open."
         }
       }
     },
@@ -376,7 +376,7 @@
     },
     "skip_delay": {
       "name": "Skip delay",
-      "description": "Ends the current exit or entry delay now."
+      "description": "Ends the current exit delay now (the entry delay is not affected). Refused while a door (arm on close) or an exit-delay sensor is open: the delay goes on."
     },
     "test_siren": {
       "name": "Test siren",

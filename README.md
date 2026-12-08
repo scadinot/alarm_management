@@ -75,7 +75,7 @@ Copier `custom_components/alarm_management` dans le dossier `custom_components` 
 
 ## Configuration
 
-Tout se fait par l'interface. Les options se règlent par **Configurer** sur l'entrée ; les personnes, capteurs, télécommandes et claviers sont des **sous-entrées** (bouton d'ajout sur l'entrée). Toute modification recharge l'entrée ; l'état de l'alarme est conservé.
+Tout se fait par l'interface. Les options se règlent par **Configurer** sur l'entrée ; les personnes, capteurs, télécommandes et claviers sont des **sous-entrées** (bouton d'ajout sur l'entrée). Toute modification recharge l'entrée ; l'état de l'alarme est conservé, avec des réserves (voir [Redémarrage](#redémarrage)) : **évitez de modifier la configuration pendant que l'alarme est en marche**.
 
 ### Entrée principale et options
 
@@ -128,14 +128,14 @@ On choisit une entité `binary_sensor` ou `event` et un **type** ; les options s
 
 Options communes :
 
-- **Surveillé dans les modes**, **Utiliser le délai de sortie** (le capteur est ignoré pendant le délai de sortie), **Utiliser le délai d'entrée**, **Délai d'entrée propre au capteur** (en secondes ; vide = délai du mode).
+- **Surveillé dans les modes**, **Utiliser le délai de sortie** (le capteur est ignoré pendant le délai de sortie ; ouvert alors qu'il n'y a pas de délai de sortie, il bloque la marche), **Utiliser le délai d'entrée**, **Délai d'entrée propre au capteur** (en secondes ; vide = délai du mode).
 - **Toujours actif** : alerte technique dans tous les états.
 - **Ouvert permis après la mise en marche** : la première activation après la mise en marche est ignorée (fenêtre laissée entrouverte).
-- **Mise en marche terminée à la fermeture** : le délai de sortie s'achève quand ce capteur se ferme et reste fermé 5 s (anti-rebond) ; sinon à l'expiration du délai.
+- **Mise en marche terminée à la fermeture** : le délai de sortie s'achève quand ce capteur se ferme et reste fermé 5 s (anti-rebond) ; sinon à l'expiration du délai. Sans délai de sortie (mode Nuit par défaut, ou `skip_delay`), il n'y a pas de fermeture à attendre : ce capteur ouvert **bloque la marche** comme un capteur ordinaire.
 - **Exclusion automatique si ouvert, dans les modes** : si le capteur est ouvert à la mise en marche, il est exclu au lieu de bloquer.
 - **Déclencher si injoignable** : un capteur muet plus longtemps que le délai de surveillance compte comme activé.
 - **Groupe** : un nom libre ; il faut **deux capteurs différents du même groupe** dans la fenêtre des groupes pour déclencher. Le premier est seulement journalisé.
-- **Entité de pile** : proposée depuis le même appareil si elle existe (`sensor` de classe batterie, ou `binary_sensor` de pile : `on` = faible).
+- **Entité de pile** : proposée depuis le même appareil si elle existe ; seule une entité `sensor` de classe batterie (en %) est acceptée.
 
 Un capteur d'environnement dont l'entité a la classe `smoke`, `gas`, `carbon_monoxide` ou `heat` (lue à la création) est un **détecteur d'incendie** ; les autres, par exemple une fuite d'eau, sont des alertes **fuite**.
 
@@ -171,14 +171,15 @@ Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reç
 
 En version 0.1.0, le mode **Vacances** se comporte comme Absent pour les capteurs (par défaut, les mêmes) ; ses compléments propres (volets, simulation de présence) viennent au lot 4.
 
-Une mise en marche est refusée si un capteur surveillé est ouvert, sauf s'il a un délai de sortie, « ouvert permis », « marche à la fermeture » ou « exclusion automatique » pour ce mode, ou s'il est exclu à la main. Le refus produit l'événement `alarm_management_failed_to_arm` (raison, capteurs) et une erreur côté commande. La mise en marche **forcée** exclut ces capteurs **jusqu'à l'arrêt**. Une mise en marche est aussi refusée si le mode est inactif ou si la centrale n'est pas arrêtée.
+Une mise en marche est refusée si un capteur surveillé est ouvert, sauf s'il a « ouvert permis » ou « exclusion automatique » pour ce mode, s'il est exclu à la main, ou s'il a un délai de sortie ou « marche à la fermeture » **et** que la marche a un délai de sortie (un mode à 0 s comme Nuit, ou `skip_delay`, n'en a pas : la marche serait acquise porte ouverte, puis le délai d'entrée et la sirène suivraient). Le refus produit l'événement `alarm_management_failed_to_arm` (raison, capteurs) et une erreur côté commande. La mise en marche **forcée** exclut ces capteurs **jusqu'à l'arrêt**. Une mise en marche est aussi refusée si le mode est inactif ou si la centrale n'est pas arrêtée.
 
 ### Délais et sirène
 
-- **Délai de sortie** : `arming`, puis l'état armé du mode. Délai nul : armé tout de suite. Le service `skip_delay` (ou l'option `skip_delay` de `arm`) le termine.
+- **Délai de sortie** : `arming`, puis l'état armé du mode. Délai nul : armé tout de suite (une porte ouverte bloque alors la marche, voir plus haut). Le service `skip_delay` (ou l'option `skip_delay` de `arm`) le termine ; il est **refusé tant qu'une porte « marche à la fermeture » ou un capteur à délai de sortie est ouvert** (le délai continue, le refus est journalisé).
 - **Délai d'entrée** : un capteur qui l'utilise fait passer en `pending` pour le délai du mode (ou le délai propre du capteur). Un code valide arrête ; sinon, `triggered`. Un capteur sans délai d'entrée (fenêtre, sabotage) déclenche tout de suite.
 - **Déclenchement** : sirène pour la durée du mode, puis **retour au mode armé** (événement `alarm_management_rearmed`). Les capteurs encore ouverts à ce moment sont **exclus jusqu'à l'arrêt**, pour éviter une sirène en boucle sur une porte forcée restée ouverte.
-- **Arrêt** (code valide, ou télécommande autorisée) : depuis n'importe quel état ; coupe toute sirène, y compris d'incendie, et remet à zéro les exclusions.
+- **Arrêt** (code valide, ou télécommande autorisée) : depuis n'importe quel état ; coupe toute sirène, y compris d'incendie, et remet à zéro les exclusions. Chaque arrêt accepté renvoie la coupure aux sirènes, même si l'alarme est déjà arrêtée : un second arrêt recoupe une sirène restée allumée.
+- **Sirène en échec** : un appel `turn_on` ou `turn_off` qui échoue ou reste sans réponse 10 s est inscrit au journal (type sirène) ; les autres sirènes ne sont pas touchées.
 
 ### Capteurs
 
@@ -207,8 +208,8 @@ En coulisses, la centrale inscrit une entrée **masquée** au journal (« Arrêt
 
 **Clavier ZHA** (frient KEPZB-110 visé, modèle à code transmis dans le `zha_event`) :
 
-- La centrale reçoit les trames `zha_event` du clavier (adresse IEEE configurée) : `arm` avec le mode demandé et le code saisi, et `panic`, `emergency`, `fire` (tous traités comme une panique). « Arm all zones » met en marche Absent ; « Arm night » et « Arm day/home » mettent en marche Nuit. Le code saisi est **toujours vérifié par la centrale**, qui le compare aux codes des personnes. Une mise en marche sans code est acceptée et attribuée au clavier ; un arrêt sans code est refusé.
-- **Retour d'état** : quand le panneau ZHA et le code maître sont renseignés, chaque nouvel état stable est renvoyé au clavier (Absent, Nuit, arrêtée, déclenchée) ; rien n'est renvoyé pendant le délai de sortie ou d'entrée. Le mode Vacances est **affiché « absent »** au clavier, qui n'a pas de mode vacances.
+- La centrale reçoit les trames `zha_event` du clavier (adresse IEEE configurée) : `arm` avec le mode demandé et le code saisi, et `panic`, `emergency`, `fire` (tous traités comme une panique). « Arm all zones » met en marche Absent ; « Arm night » et « Arm day/home » mettent en marche Nuit. Le code saisi est **toujours vérifié par la centrale**, qui le compare aux codes des personnes. Une mise en marche sans code est acceptée et attribuée au clavier (son nom) ; un arrêt sans code est refusé.
+- **Retour d'état** : quand le panneau ZHA et le code maître sont renseignés, chaque nouvel état stable est renvoyé au clavier (Absent, Nuit, arrêtée, déclenchée — sauf en rodage) ; rien n'est renvoyé pendant le délai de sortie ou d'entrée. Un renvoi sans réponse de ZHA est abandonné au bout de 10 s. Le mode Vacances est **affiché « absent »** au clavier, qui n'a pas de mode vacances.
 - Les trames portant le code maître ZHA sont **ignorées** (ni vérifiées, ni comptées) pour éviter les boucles avec ZHA : ne tapez jamais le code maître au clavier, et aucune personne ne peut avoir ce code. Si vous le tapiez, ZHA changerait l'état de son propre panneau sans que la centrale bouge, et le clavier afficherait « en marche » à tort jusqu'au prochain changement d'état.
 
 **Télécommandes** : un appui (nouvel horodatage d'une entité `event`, ou commande `zha_event`) déclenche l'action associée au bouton. La marche se fait sans code ; l'arrêt seulement si « Arrêt autorisé » est coché ; la panique toujours.
@@ -219,7 +220,7 @@ Ces automatismes ne tournent que si au moins une personne a une **entité `perso
 
 - **Départ de tous** : quand la dernière personne liée passe de `home` à `not_home` (ou une zone) et que la centrale est arrêtée, une notification « Tout le monde est parti. Mettre l'alarme en marche ? » avec un bouton part vers le service de notification de chaque personne (option « Proposer la marche au départ de tous »). Les états `unknown` et `unavailable` sont neutres. Le retour de n'importe qui annule la proposition. En option, la marche Absent se fait d'elle-même après N minutes si personne n'est revenu.
 - **Heure de nuit** : à l'heure choisie, si la centrale est arrêtée et qu'une personne liée est à la maison, la marche Nuit est soit **proposée** par notification, soit **faite** directement (option « À l'heure de nuit »).
-- Une marche refusée (capteur ouvert) n'est ni forcée ni retentée. Une action de notification tardive est ignorée.
+- Une marche automatique ou demandée par le bouton d'une notification et **refusée** (capteur ouvert) n'est ni forcée ni retentée : une notification « Mise en marche Absent impossible : <capteurs ouverts> » part vers les mêmes téléphones. Une action de notification tardive est ignorée.
 - **Jamais d'arrêt automatique** : aucune présence, aucun téléphone n'arrête l'alarme.
 
 ### Panique
@@ -232,7 +233,8 @@ L'état est enregistré après chaque changement et restauré :
 
 - un mode armé reste armé ; une mise en marche reprend son délai de sortie en entier ; un délai d'entrée interrompu devient un déclenchement ; un déclenchement ou une panique en cours relancent leur sirène pour le temps restant ;
 - au démarrage de Home Assistant, la centrale **attend la stabilisation des capteurs** : environ 30 secondes après la fin du démarrage (jamais plus de 2 minutes après la mise en place), sans décision ; puis **tous les capteurs sont réévalués** selon leurs règles, de sorte qu'une porte forcée pendant l'arrêt de Home Assistant n'est pas ignorée ;
-- un simple rechargement de l'entrée (modification d'une option) réévalue les capteurs tout de suite, sans stabilisation.
+- un simple rechargement de l'entrée (modification d'une option ou d'une sous-entrée) réévalue les capteurs tout de suite, sans stabilisation. Il n'est pas neutre pour autant : **pendant un délai d'entrée, il déclenche l'alarme** (le délai interrompu devient un déclenchement), pendant un délai de sortie **le délai repart à zéro**, et le temps de surveillance d'un capteur hors ligne repart de zéro. Modifiez la configuration alarme arrêtée ;
+- un état enregistré illisible remet la centrale **à l'arrêt** : une notification persistante « Alarme » le signale, à vérifier.
 
 Le journal et les compteurs de codes faux sont conservés.
 
@@ -240,7 +242,7 @@ Le journal et les compteurs de codes faux sont conservés.
 
 Activé par défaut. Pendant le rodage :
 
-- la **sirène est inhibée** : un déclenchement, une panique ou un essai sont seulement inscrits au journal (« Sirène inhibée (rodage) ») ;
+- la **sirène est inhibée** : un déclenchement, une panique ou un essai sont seulement inscrits au journal (« Sirène inhibée (rodage) ») ; le clavier ne reçoit pas l'état déclenché (il sonnerait), les autres états lui sont renvoyés ;
 - une télécommande peut être marquée **Ancienne centrale** : ses commandes sont alors suivies (marche → Absent, arrêt **sans code**, panique) pour que la famille n'ait qu'un système à manipuler. Cet arrêt sans code et rejouable n'est acceptable que parce que, en rodage, l'intégration ne protège encore rien. **Dès que le rodage est coupé, ces commandes sont refusées** (inscrit au journal) ;
 - le panneau affiche « Rodage : sirène et alertes bridées ». Les alertes à distance du lot 2 seront, en rodage, envoyées à un seul destinataire.
 
@@ -253,7 +255,7 @@ Un appareil **Alarme** regroupe :
 | Entité | Rôle |
 |---|---|
 | `alarm_control_panel` « Alarme » | État et commandes. Marche Absent, Nuit, Vacances, arrêt, `alarm_trigger` (panique). Pas de code pour armer, code numérique pour arrêter. Attributs : `capteurs_ouverts`, `capteurs_exclus`, `par`, `delai` (secondes restantes), `dernier_declenchement`. |
-| `binary_sensor` « Prête — Absent / Nuit / Vacances » | Un par mode actif : `on` quand la marche serait acceptée maintenant. Attribut `capteurs_bloquants`. |
+| `binary_sensor` « Prête — Absent / Nuit / Vacances » | Un par mode actif : `on` quand la marche serait acceptée maintenant (avec le délai de sortie du mode : en Nuit, une porte ouverte la bloque). Attribut `capteurs_bloquants`. |
 | `sensor` « Dernier événement » | Texte du dernier événement public (jamais l'alerte de contrainte). Attributs `type` et `horodatage`. |
 | `button` « Essai de sirène » | Fait sonner les sirènes 2 secondes. |
 
@@ -265,7 +267,7 @@ Les identifiants d'entité dépendent de la langue de Home Assistant à la créa
 |---|---|---|
 | `alarm_management.arm` | `mode` (`away`, `night`, `vacation`), `code` (facultatif), `force` (défaut non), `skip_delay` (défaut non) | Met en marche. Un code donné désigne l'auteur ; sans code, l'auteur est « service ». |
 | `alarm_management.disarm` | `code` (obligatoire) | Arrête. |
-| `alarm_management.skip_delay` | aucun | Termine tout de suite le délai de sortie en cours. |
+| `alarm_management.skip_delay` | aucun | Termine tout de suite le délai de sortie en cours (pas le délai d'entrée). Refusé tant qu'une porte « marche à la fermeture » ou un capteur à délai de sortie est ouvert : le délai continue. |
 | `alarm_management.test_siren` | aucun | Essai de sirène de 2 secondes ; refusé pendant une vraie sirène. |
 
 Les actions `arm` et `disarm` lèvent une erreur explicite en cas de refus (code erroné, source bloquée, capteurs ouverts avec leur liste, mode inactif, droit d'arrêt absent…). Les actions standard du panneau `alarm_control_panel.*` passent par la même vérification.
@@ -328,6 +330,9 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 - Une seule zone : la maison. Une seule instance.
 - Les télécommandes et les claviers se modifient en les supprimant puis en les recréant.
 - Le **code sous contrainte** n'envoie pas encore d'alerte (lot 2).
+- Une commande de **télécommande** refusée (marche avec un capteur ouvert, par exemple) n'a aucun retour sur la télécommande : seul le journal le dit.
+- Les **bips de délai** de sortie et d'entrée (sirène ou clavier), le **ton et le volume** de la sirène (spec § 5.6) ne sont pas faits en 0.1.0 : la sirène sonne avec ses réglages par défaut. Prévu avant la sortie du rodage ([ROADMAP](ROADMAP.md)).
+- L'état des sirènes (indisponible, pile) n'est pas surveillé : seul un appel en échec est journalisé. Faites un essai de sirène de temps en temps.
 
 ## Dépannage
 

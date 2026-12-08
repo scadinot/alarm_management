@@ -15,6 +15,22 @@ Ce document recense les lots à venir. Le contenu détaillé de chacun est dans 
 
 La version courante est **0.1.0**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
 
+## Avant la sortie du rodage (0.1.x)
+
+Points relevés à la relecture de la 0.1.0, à faire avant de couper le mode rodage :
+
+- **Bips de délai** de sortie et d'entrée, par la sirène ou le clavier quand ils le permettent (spec § 5.6).
+- **Ton et volume de la sirène** sur déclenchement, quand l'entité les offre (spec § 5.6).
+- **Surveillance de l'état des sirènes** : sirène indisponible, pile faible (aujourd'hui seul un appel en échec est journalisé).
+- **Anti-rebond de la « marche à la fermeture » avec plusieurs portes** : la fermeture d'une porte termine la marche même si une autre porte « marche à la fermeture » est encore ouverte, ou si le capteur fermé est exclu ou non surveillé dans le mode.
+- **Vérifications matérielles du clavier KEPZB-110** : les touches panique, urgence et incendie arrivent-elles en `zha_event`, et le buzzer réagit-il à l'état « In alarm » renvoyé ?
+
+## Avant le lot 2
+
+- **Contrainte saisie avec « supprimer la contrainte » coché** : la nouvelle contrainte est jetée sans rien dire ; lever une erreur à la place.
+- **Numéros `+33 (0)6…`** : la normalisation garde le `0` et produit un numéro faux ; le retirer ou refuser la saisie.
+- **`dernier_refus`** : la raison d'un refus est lue dans un attribut partagé de la centrale ; la renvoyer par la commande elle-même (les commandes du lot 2 et 3 seront concurrentes).
+
 ## Lot 2 — Alertes (0.2.0)
 
 - **Catégories d'alerte** : intrusion, panique, contrainte, incendie, fuite d'eau, sabotage, défaut, maintenance, chaîne, mise en marche impossible ; chacune avec sa sirène et son urgence.
