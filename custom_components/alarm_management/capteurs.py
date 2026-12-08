@@ -107,9 +107,12 @@ class SuiviPiles:
         return sorted(self._faibles)
 
     def restaurer(self, donnees: object) -> None:
-        """Reprend l'instantané ; ignore ce qui n'est pas une liste de capteurs connus."""
+        """Reprend l'instantané ; ignore ce qui n'est pas une liste de capteurs connus
+        (un élément qui n'est pas un identifiant texte est écarté)."""
         if isinstance(donnees, list):
-            self._faibles = {i for i in donnees if i in self._centrale.entites_piles}
+            self._faibles = {
+                i for i in donnees if isinstance(i, str) and i in self._centrale.entites_piles
+            }
 
     @callback
     def demarrer(self) -> None:

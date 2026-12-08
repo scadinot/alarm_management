@@ -646,6 +646,26 @@ async def test_pile_faible_une_fois(hass, freezer):
     assert entree.runtime_data.etat_public()["piles_faibles"] == ["porte"]
 
 
+@pytest.mark.parametrize("ligne", [{}, [], None, 3])
+async def test_piles_malformees_ignorees_a_la_restauration(hass, freezer, hass_storage, ligne):
+    """Copilot 4841973875 : une ligne de pile qui n'est pas un identifiant
+    (dictionnaire, liste…) est ignorée ; la centrale démarre quand même."""
+    pile = "sensor.porte_entree_batterie"
+    hass.states.async_set(PORTE, "off")
+    hass.states.async_set(pile, "10")
+    hass_storage[CLE_ETAT] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": CLE_ETAT,
+        "data": {"piles": [ligne, "porte", "inconnu"]},
+    }
+    faibles = async_capture_events(hass, "alarm_management_battery_low")
+    entree = await installer(hass, capteur("porte", PORTE, entite_pile=pile))
+    assert entree.state is ConfigEntryState.LOADED
+    assert entree.runtime_data.etat_public()["piles_faibles"] == ["porte"]
+    assert faibles == []  # pile déjà faible avant : pas de nouveau signal
+
+
 # --- Sirène ---------------------------------------------------------------------
 
 
