@@ -1,0 +1,15 @@
+{
+  "domain": "alarm_management",
+  "name": "Alarm Management",
+  "after_dependencies": ["zha", "mobile_app", "person"],
+  "codeowners": ["@scadinot"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/scadinot/alarm_management",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/scadinot/alarm_management/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

@@ -1,0 +1,21 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "prete_armed_away": {"default": "mdi:shield-check-outline"},
+      "prete_armed_night": {"default": "mdi:shield-moon-outline"},
+      "prete_armed_vacation": {"default": "mdi:shield-airplane-outline"}
+    },
+    "sensor": {
+      "dernier_evenement": {"default": "mdi:history"}
+    },
+    "button": {
+      "essai_sirene": {"default": "mdi:bullhorn"}
+    }
+  },
+  "services": {
+    "arm": {"service": "mdi:shield-lock"},
+    "disarm": {"service": "mdi:shield-off"},
+    "skip_delay": {"service": "mdi:skip-next"},
+    "test_siren": {"service": "mdi:bullhorn"}
+  }
+}

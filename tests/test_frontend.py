@@ -1,0 +1,96 @@
+"""Enregistrement du panneau latéral « Alarme »."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from homeassistant.components import frontend
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+
+from custom_components.alarm_management.const import DOMAIN
+from custom_components.alarm_management.frontend import JS_FILENAME, PANEL_URL_PATH
+from test_centrale import installer
+
+JS = (
+    Path(__file__).parent.parent
+    / "custom_components"
+    / "alarm_management"
+    / "frontend"
+    / JS_FILENAME
+)
+REGISTER = "custom_components.alarm_management.frontend.panel_custom.async_register_panel"
+
+
+@pytest.fixture(autouse=True)
+async def decharger_a_la_fin(hass: HomeAssistant):
+    yield
+    for entree in hass.config_entries.async_entries(DOMAIN):
+        if entree.state is ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_panneau_enregistre(hass):
+    with patch(REGISTER, new=AsyncMock()) as register:
+        await installer(hass)
+    register.assert_called_once()
+    kwargs = register.call_args.kwargs
+    assert kwargs["frontend_url_path"] == "alarme"
+    assert kwargs["webcomponent_name"] == "alarm-management-panel"
+    assert kwargs["sidebar_title"] == "Alarme"
+    assert kwargs["sidebar_icon"] == "mdi:shield-home"
+    assert kwargs["require_admin"] is False
+    manifest = json.loads((JS.parent.parent / "manifest.json").read_text(encoding="utf-8"))
+    assert kwargs["module_url"] == (
+        f"/alarm_management_static/{JS_FILENAME}?v={manifest['version']}"
+    )
+    # Aucun identifiant d'entité ni réglage dans la configuration du panneau.
+    assert kwargs.get("config") in (None, {})
+
+
+async def test_panneau_garde_au_rechargement(hass):
+    entree = await installer(hass)
+    assert PANEL_URL_PATH in hass.data[frontend.DATA_PANELS]
+    assert await hass.config_entries.async_reload(entree.entry_id)
+    await hass.async_block_till_done()
+    assert entree.state is ConfigEntryState.LOADED
+    assert PANEL_URL_PATH in hass.data[frontend.DATA_PANELS]
+
+
+async def test_panneau_retire_a_la_suppression(hass):
+    entree = await installer(hass)
+    assert await hass.config_entries.async_remove(entree.entry_id)
+    await hass.async_block_till_done()
+    assert PANEL_URL_PATH not in hass.data[frontend.DATA_PANELS]
+
+
+async def test_panneau_d_un_autre_garde_a_la_suppression(hass):
+    """Copilot 4845385462 : un panneau ``alarme`` existant (pas le nôtre) n'est
+    ni remplacé ni retiré à la suppression de l'intégration."""
+    from homeassistant.setup import async_setup_component
+
+    assert await async_setup_component(hass, "frontend", {})
+    frontend.async_register_built_in_panel(
+        hass,
+        "iframe",
+        "Autre",
+        "mdi:web",
+        frontend_url_path=PANEL_URL_PATH,
+        config={"url": "https://exemple.test"},
+    )
+    autre = hass.data[frontend.DATA_PANELS][PANEL_URL_PATH]
+    entree = await installer(hass)
+    assert hass.data[frontend.DATA_PANELS][PANEL_URL_PATH] is autre
+    assert await hass.config_entries.async_remove(entree.entry_id)
+    await hass.async_block_till_done()
+    assert hass.data[frontend.DATA_PANELS].get(PANEL_URL_PATH) is autre
+
+
+def test_fichier_js_present():
+    assert JS.is_file()
+    texte = JS.read_text(encoding="utf-8")
+    assert 'customElements.define("alarm-management-panel"' in texte
+    assert "'use strict'" in texte
