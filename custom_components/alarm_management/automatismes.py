@@ -11,7 +11,8 @@
 Une personne est partie si son état n'est pas ``home`` (``not_home`` ou une
 zone) ; ``unknown`` et ``unavailable`` sont neutres (ni partie, ni revenue). Une action de
 notification n'est acceptée que tant que sa proposition est en cours ; une
-mise en marche refusée n'est ni forcée ni retentée.
+mise en marche refusée n'est ni forcée ni retentée, mais notifiée aux mêmes
+cibles que les propositions (tag ``alarm_management_refus``).
 
 **Jamais d'arrêt automatique** (anti-objectif de la spec) : ce module ne
 désarme rien, quelle que soit la présence.
@@ -52,11 +53,18 @@ ACTION_ARMER_ABSENT = "ALARM_MANAGEMENT_ARM_AWAY"
 ACTION_ARMER_NUIT = "ALARM_MANAGEMENT_ARM_NIGHT"
 TAG_DEPART = "alarm_management_depart"
 TAG_NUIT = "alarm_management_nuit"
+TAG_REFUS = "alarm_management_refus"
 SOURCE_NOTIFICATION = "notification"
 SOURCE_AUTOMATISME = "automatisme"
 
 MESSAGE_DEPART = "Tout le monde est parti. Mettre l'alarme en marche ?"
 MESSAGE_NUIT = "C'est l'heure de la nuit. Mettre l'alarme en marche (Nuit) ?"
+
+# Raisons de refus d'une marche sans code, en clair (``capteurs_ouverts`` : les noms).
+RAISONS_REFUS = {
+    "mode_inactif": "mode inactif",
+    "etat_incompatible": "centrale déjà en marche",
+}
 
 
 def _heure(texte: Any) -> time | None:
@@ -181,9 +189,7 @@ class Automatismes:
             and self._centrale.machine.etat is Etat.ARRETEE
         ):
             self._finir_depart()
-            await self._centrale.async_armer(
-                Mode.ABSENT, code=None, source=SOURCE_AUTOMATISME
-            )
+            await self._armer(Mode.ABSENT, SOURCE_AUTOMATISME)
 
     def _annuler_depart(self) -> None:
         if self._depart_en_cours:
@@ -206,7 +212,7 @@ class Automatismes:
         if self._centrale.machine.etat is not Etat.ARRETEE or not self._quelqu_un_chez_soi():
             return
         if self._armer_la_nuit:
-            await self._centrale.async_armer(Mode.NUIT, code=None, source=SOURCE_AUTOMATISME)
+            await self._armer(Mode.NUIT, SOURCE_AUTOMATISME)
         else:
             self._proposer(TAG_NUIT, MESSAGE_NUIT, ACTION_ARMER_NUIT, "Mettre en marche")
 
@@ -224,13 +230,31 @@ class Automatismes:
         action = event.data.get("action")
         if action == ACTION_ARMER_ABSENT and self._depart_en_cours:
             self._finir_depart()
-            await self._centrale.async_armer(
-                Mode.ABSENT, code=None, source=SOURCE_NOTIFICATION
-            )
+            await self._armer(Mode.ABSENT, SOURCE_NOTIFICATION)
         elif action == ACTION_ARMER_NUIT and TAG_NUIT in self._propositions:
             self._retirer(TAG_NUIT)
-            await self._centrale.async_armer(Mode.NUIT, code=None, source=SOURCE_NOTIFICATION)
+            await self._armer(Mode.NUIT, SOURCE_NOTIFICATION)
         # Toute autre action, ou une action tardive, est ignorée.
+
+    async def _armer(self, mode: Mode, source: str) -> None:
+        """Marche sans code ; un refus est notifié, jamais forcé ni retenté."""
+        if await self._centrale.async_armer(mode, code=None, source=source):
+            return
+        # Lu aussitôt, sans attente entre la commande et la lecture.
+        refus = self._centrale.dernier_refus or {}
+        self._notifier_refus(mode, refus.get("raison"), refus.get("capteurs") or [])
+
+    def _notifier_refus(self, mode: Mode, raison: str | None, capteurs: list[str]) -> None:
+        from .centrale import NOMS_MODES  # import différé : centrale importe ce module
+
+        if raison == "capteurs_ouverts" and capteurs:
+            noms = self._centrale.etat_public()["capteurs"]
+            detail = ", ".join(noms.get(i, i) for i in capteurs)
+        else:
+            detail = RAISONS_REFUS.get(raison or "", "commande refusée")
+        message = f"Mise en marche {NOMS_MODES[mode]} impossible : {detail}"
+        for cible in self._cibles():
+            self._envoyer(cible, {"message": message, "data": {"tag": TAG_REFUS}})
 
     # -------------------------------------------------------- notifications
 

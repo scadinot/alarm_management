@@ -19,6 +19,7 @@ from pytest_homeassistant_custom_component.common import (
 from custom_components.alarm_management import automatismes
 from custom_components.alarm_management.const import DOMAIN, OPTIONS_PAR_DEFAUT, TITRE
 from custom_components.alarm_management.machine import Etat, Mode
+from test_centrale import BAIE, capteur
 
 ABSENT = "ALARM_MANAGEMENT_ARM_AWAY"
 NUIT = "ALARM_MANAGEMENT_ARM_NIGHT"
@@ -68,7 +69,9 @@ async def installer(hass: HomeAssistant, *sous_entrees: dict, **options) -> Mock
     return entree
 
 
-async def deux_personnes(hass: HomeAssistant, etat_a="home", etat_b="home", **options):
+async def deux_personnes(
+    hass: HomeAssistant, etat_a="home", etat_b="home", *, capteurs=(), **options
+):
     hass.states.async_set("person.a", etat_a)
     hass.states.async_set("person.b", etat_b)
     envois = async_mock_service(hass, "notify", "mobile_app_a")
@@ -77,6 +80,7 @@ async def deux_personnes(hass: HomeAssistant, etat_a="home", etat_b="home", **op
         hass,
         personne("a", "person.a", "notify.mobile_app_a"),
         personne("b", "person.b", "mobile_app_b"),
+        *capteurs,
         **options,
     )
     return entree, envois, envois_b
@@ -113,6 +117,17 @@ def propositions(appels) -> list:
 
 def retraits(appels) -> list:
     return [a for a in appels if a.data["message"] == "clear_notification"]
+
+
+def refus(appels) -> list:
+    """Notifications de marche refusée (tag propre)."""
+    return [a for a in appels if a.data["data"]["tag"] == automatismes.TAG_REFUS]
+
+
+async def baie_ouverte(hass: HomeAssistant, **options):
+    """Deux personnes à la maison et une fenêtre « Baie » ouverte."""
+    hass.states.async_set(BAIE, "on")
+    return await deux_personnes(hass, capteurs=[capteur("baie", BAIE, "fenetre")], **options)
 
 
 # --- Départ de tous ---------------------------------------------------------------
@@ -267,6 +282,44 @@ async def test_marche_refusee_ni_forcee_ni_retentee(
     assert len(appels) == 1  # pas de nouvel essai
 
 
+async def test_marche_auto_refusee_notifiee(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Ruling 32 : une marche auto refusée est notifiée, jamais forcée."""
+    entree, a, b = await baie_ouverte(hass, marche_auto_minutes=1, proposer_au_depart=False)
+    await tous_partent(hass)
+    await avancer(hass, freezer, 61)
+    assert centrale(entree).machine.etat is Etat.ARRETEE
+    for envois in (a, b):
+        assert [n.data["message"] for n in refus(envois)] == [
+            "Mise en marche Absent impossible : Baie"
+        ]
+
+
+async def test_bouton_de_notification_refuse_notifie(hass: HomeAssistant) -> None:
+    entree, a, b = await baie_ouverte(hass)
+    await tous_partent(hass)
+    await action(hass, ABSENT)
+    assert centrale(entree).machine.etat is Etat.ARRETEE
+    for envois in (a, b):
+        assert [n.data["message"] for n in refus(envois)] == [
+            "Mise en marche Absent impossible : Baie"
+        ]
+        assert refus(envois)[0].data["data"] == {"tag": automatismes.TAG_REFUS}
+
+
+async def test_refus_autre_raison_en_francais(hass: HomeAssistant) -> None:
+    modes = copy.deepcopy(OPTIONS_PAR_DEFAUT["modes"])
+    modes["armed_away"]["actif"] = False
+    entree, a, _b = await deux_personnes(hass, modes=modes)
+    await tous_partent(hass)
+    await action(hass, ABSENT)
+    assert centrale(entree).machine.etat is Etat.ARRETEE
+    assert [n.data["message"] for n in refus(a)] == [
+        "Mise en marche Absent impossible : mode inactif"
+    ]
+
+
 # --- Heure de nuit ----------------------------------------------------------------
 
 
@@ -281,6 +334,17 @@ async def test_heure_nuit_armer(hass: HomeAssistant, freezer: FrozenDateTimeFact
     await avancer(hass, freezer, 61)
     assert centrale(entree).machine.mode is Mode.NUIT
     assert not a
+
+
+async def test_heure_nuit_armer_refusee_notifiee(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    local = dt_util.now().replace(hour=22, minute=29, second=0, microsecond=0)
+    freezer.move_to(dt_util.as_utc(local))
+    entree, a, _b = await baie_ouverte(hass, heure_nuit="22:30", action_nuit="armer")
+    await avancer(hass, freezer, 61)
+    assert centrale(entree).machine.etat is Etat.ARRETEE
+    assert [n.data["message"] for n in refus(a)] == ["Mise en marche Nuit impossible : Baie"]
 
 
 async def test_heure_nuit_proposer(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
