@@ -234,7 +234,7 @@ L'état est enregistré après chaque changement et restauré :
 - un mode armé reste armé ; une mise en marche reprend son délai de sortie en entier ; un délai d'entrée interrompu devient un déclenchement ; un déclenchement ou une panique en cours relancent leur sirène pour le temps restant ;
 - au démarrage de Home Assistant, la centrale **attend la stabilisation des capteurs** : environ 30 secondes après la fin du démarrage (jamais plus de 2 minutes après la mise en place), sans décision ; puis **tous les capteurs sont réévalués** selon leurs règles, de sorte qu'une porte forcée pendant l'arrêt de Home Assistant n'est pas ignorée ;
 - un simple rechargement de l'entrée (modification d'une option ou d'une sous-entrée) réévalue les capteurs tout de suite, sans stabilisation. Il n'est pas neutre pour autant : **pendant un délai d'entrée, il déclenche l'alarme** (le délai interrompu devient un déclenchement), pendant un délai de sortie **le délai repart à zéro**, et le temps de surveillance d'un capteur hors ligne repart de zéro. Modifiez la configuration alarme arrêtée ;
-- un état enregistré illisible remet la centrale **à l'arrêt** : une notification persistante « Alarme » le signale, à vérifier.
+- un état enregistré illisible remet la centrale **à l'arrêt** : une notification persistante « Alarme » le signale, à vérifier. Un fichier corrompu est signalé par la réparation de Home Assistant, l'alarme repart arrêtée.
 
 Le journal et les compteurs de codes faux sont conservés.
 
@@ -270,7 +270,7 @@ Les identifiants d'entité dépendent de la langue de Home Assistant à la créa
 | `alarm_management.skip_delay` | aucun | Termine tout de suite le délai de sortie en cours (pas le délai d'entrée). Refusé tant qu'une porte « marche à la fermeture » ou un capteur à délai de sortie est ouvert : le délai continue. |
 | `alarm_management.test_siren` | aucun | Essai de sirène de 2 secondes ; refusé pendant une vraie sirène. |
 
-Les actions `arm` et `disarm` lèvent une erreur explicite en cas de refus (code erroné, source bloquée, capteurs ouverts avec leur liste, mode inactif, droit d'arrêt absent…). Les actions standard du panneau `alarm_control_panel.*` passent par la même vérification.
+Les actions `arm` et `disarm` lèvent une erreur explicite en cas de refus (code erroné, source bloquée, capteurs ouverts avec leur liste, mode inactif, droit d'arrêt absent…). Les actions standard du panneau `alarm_control_panel.*` passent par la même vérification. Appelées par un utilisateur, les actions `alarm_management.*` (`arm`, `disarm`, `skip_delay`, `test_siren`) demandent le **droit de contrôle** sur l'entité du panneau d'alarme (un administrateur l'a toujours) ; une automatisation ou un script sans utilisateur passe.
 
 ## Événements
 
@@ -299,7 +299,7 @@ Le panneau **Alarme** (icône bouclier) apparaît dans la barre latérale pour t
 
 - **État** : arrêtée, mise en marche, en marche (avec le mode), délai d'entrée, déclenchée ; compte à rebours des délais, auteur, dernier événement, bandeau de rodage.
 - **Commandes** : pavé de code. Arrêtée, un bouton par mode actif (le code est facultatif et indique qui met en marche) ; en marche, **Arrêter** (code obligatoire). Si des capteurs ouverts bloquent, une proposition de mise en marche forcée apparaît. La saisie du code est effacée à chaque envoi, et après 30 s d'inactivité.
-- **Capteurs** : Ouvert, Exclu, Injoignable, Pile faible, Fermé. **Seuls les administrateurs** peuvent exclure ou réintégrer un capteur et lancer l'**essai de sirène**. Mettre en marche ou arrêter depuis le panneau demande le **droit de contrôle** sur l'entité du panneau d'alarme : un compte en lecture seule est refusé (son code n'est pas examiné).
+- **Capteurs** : Ouvert, Exclu, Injoignable, Pile faible, Fermé. Au panneau, **seuls les administrateurs** peuvent exclure ou réintégrer un capteur et lancer l'**essai de sirène**. Mettre en marche ou arrêter depuis le panneau demande le **droit de contrôle** sur l'entité du panneau d'alarme : un compte en lecture seule est refusé (son code n'est pas examiné).
 - **Journal** des 100 dernières entrées, filtrable par type (marche et arrêt, alertes, capteurs, codes, sirène, maintenance, système). Les entrées masquées (contrainte) n'y figurent jamais.
 
 Un « Centrale indisponible » qui dure une fraction de seconde pendant un rechargement de l'intégration est normal ; le panneau se reconnecte seul toutes les 10 s si la centrale est déchargée.

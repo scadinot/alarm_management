@@ -18,7 +18,7 @@ Première version : **lot 1, la centrale**. Home Assistant devient la centrale d
 - **Capteurs toujours actifs** : incendie (fumée, CO, gaz, chaleur) avec sirène, fuite d'eau sans sirène, sans changer l'état de la centrale.
 - **Supervision** des capteurs injoignables (15 min par défaut) et des piles faibles (20 % par défaut).
 - **Panique** depuis le clavier, une télécommande ou `alarm_control_panel.alarm_trigger`, avec retour à l'état d'avant.
-- **Persistance et redémarrage** : état restauré, stabilisation des capteurs après le démarrage de Home Assistant, réévaluation de tous les capteurs ensuite ; un état enregistré illisible remet la centrale à l'arrêt et ouvre une notification persistante.
+- **Persistance et redémarrage** : état restauré, stabilisation des capteurs après le démarrage de Home Assistant, réévaluation de tous les capteurs ensuite ; un état enregistré illisible remet la centrale à l'arrêt et ouvre une notification persistante (un fichier JSON corrompu est signalé par la réparation de Home Assistant).
 
 ### Ajouté — codes, clavier, télécommandes
 
@@ -43,7 +43,7 @@ Première version : **lot 1, la centrale**. Home Assistant devient la centrale d
 
 - **Droits** : armer et désarmer au panneau, ainsi que les actions `arm`, `disarm`, `skip_delay` et `test_siren` appelées par un utilisateur, demandent le droit de contrôle sur le panneau d'alarme (un administrateur l'a toujours ; une automatisation passe).
 - **Sirène** : un essai est coupé au déchargement même pendant un `turn_on` lent ; l'arrêt programmé est une tâche suivie, annulée au déchargement.
-- **État illisible** : une lecture en échec ou un contenu invalide n'est plus pris pour un premier démarrage (centrale à l'arrêt, notification) ; une ligne de pile malformée est ignorée.
+- **État illisible** : une lecture en échec ou un contenu qui n'est pas un dictionnaire n'est plus pris pour un premier démarrage (centrale à l'arrêt, notification « Alarme ») ; un fichier JSON corrompu reste signalé par la réparation de Home Assistant seule ; une ligne de pile malformée est ignorée.
 - **Renvoi au clavier** : un renvoi en échec n'est plus tenu pour reçu et le même état est renvoyé ensuite.
 - **Durée des codes** : code normal, code sous contrainte et code faux font le même nombre de calculs.
 - **Textes** : aides du rodage et du code sous contrainte sans promesse d'alerte en 0.1.0 ; refus de `skip_delay` avec son propre message ; échec de publication tracé avec sa pile (jamais pour la contrainte).
