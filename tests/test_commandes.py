@@ -52,6 +52,8 @@ async def panneau_zha_deja_charge(hass: HomeAssistant):
     l'intégration le charge elle aussi (ses plateformes) et écraserait sinon les
     faux services enregistrés avant son démarrage."""
     assert await async_setup_component(hass, "alarm_control_panel", {})
+    # Panneau ZHA du clavier présent et disponible (sinon aucun renvoi ne part).
+    hass.states.async_set(PANNEAU_ZHA, "disarmed")
 
 
 @pytest.fixture(autouse=True)
@@ -709,6 +711,50 @@ async def test_clavier_renvoi_en_echec_retente_au_meme_etat(hass, freezer):
     await centrale.async_exclure("inconnu", True)
     await hass.async_block_till_done()
     assert retour.total() == 1
+
+
+async def test_clavier_entite_zha_indisponible_renvoi_retente(hass, freezer):
+    """Revue I1 : panneau ZHA indisponible (HA saute alors l'appel sans lever) :
+    le renvoi n'est pas tenu pour reçu ; ZHA revenu, le même état renotifié est
+    renvoyé."""
+    hass.states.async_set(PANNEAU_ZHA, "unavailable")
+    retour = Retour(hass)  # le service ne lève rien
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    centrale = entree.runtime_data
+    assert retour.total() == 0  # rien d'envoyé à une entité indisponible
+    await centrale.async_exclure("inconnu", True)  # même état, ZHA toujours absent
+    assert retour.total() == 0
+    hass.states.async_set(PANNEAU_ZHA, "disarmed")  # ZHA revenu
+    await centrale.async_exclure("inconnu", True)  # même état renotifié
+    await hass.async_block_till_done()
+    assert retour.appels() == [("alarm_disarm", {"entity_id": PANNEAU_ZHA, "code": MAITRE})]
+    await centrale.async_exclure("inconnu", True)  # reçu : plus de renvoi
+    await hass.async_block_till_done()
+    assert retour.total() == 1
+
+
+async def test_clavier_entite_zha_tombee_pendant_le_renvoi_retente(hass, freezer):
+    """Revue I1 : panneau ZHA indisponible juste après l'appel : échec, retenté."""
+    appels: list[str] = []
+
+    async def disarm_puis_indisponible(call):
+        appels.append("alarm_disarm")
+        hass.states.async_set(PANNEAU_ZHA, "unavailable")
+
+    hass.services.async_register(
+        "alarm_control_panel", "alarm_disarm", disarm_puis_indisponible
+    )
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    assert appels == ["alarm_disarm"]
+    hass.states.async_set(PANNEAU_ZHA, "disarmed")
+    retour = Retour(hass)
+    await entree.runtime_data.async_exclure("inconnu", True)
+    await hass.async_block_till_done()
+    assert retour.nombre("alarm_disarm") == 1
 
 
 async def test_clavier_renvoi_ancien_en_echec_garde_le_plus_recent(hass, freezer):

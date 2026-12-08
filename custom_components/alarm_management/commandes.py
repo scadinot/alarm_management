@@ -10,7 +10,7 @@
   ni comptée (pas de boucle, pas de code faux) ; l'écho ``panic`` d'un
   ``alarm_trigger`` est attendu pendant l'appel et 5 s après sa fin. Un appel
   de renvoi est borné à 10 s ; au-delà, l'écho n'est plus attendu. Un renvoi
-  en échec n'est pas tenu pour reçu : le même état est renvoyé à la
+  en échec (erreur, délai, panneau ZHA absent ou indisponible) n'est pas tenu pour reçu : le même état est renvoyé à la
   notification suivante de la centrale. En rodage,
   le déclenchement n'est pas renvoyé (``alarm_trigger`` ferait sonner le
   clavier) ; les autres états le sont.
@@ -33,6 +33,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import (
     CALLBACK_TYPE,
     Event,
@@ -103,15 +104,14 @@ MESSAGE_RODAGE_COUPE = "commande de l'ancienne centrale ignorée, rodage coupé"
 
 
 class _Renvoi:
-    """Renvoi d'un état à un clavier : en cours, puis confirmé quand le service
-    a réussi. Son identité sert de jeton : seul le renvoi le plus récent d'un
-    clavier peut se confirmer ou, en échec, effacer la mémoire."""
+    """Renvoi d'un état à un clavier, gardé tant qu'il court puis s'il a réussi.
+    Son identité sert de jeton : seul le renvoi le plus récent d'un clavier
+    peut, en échec, effacer la mémoire."""
 
-    __slots__ = ("confirme", "etat")
+    __slots__ = ("etat",)
 
     def __init__(self, etat: Etat) -> None:
         self.etat = etat
-        self.confirme = False
 
 
 class Commandes:
@@ -390,15 +390,29 @@ class Commandes:
         echo: list[Any],
         renvoi: _Renvoi,
     ) -> None:
-        """Appel du service ; confirmé s'il réussit, oublié s'il échoue (le même
-        état sera renvoyé à la prochaine notification), sauf renvoi plus récent."""
+        """Appel du service ; gardé s'il réussit, oublié s'il échoue (le même
+        état sera renvoyé à la prochaine notification), sauf renvoi plus récent.
+
+        Le panneau ZHA absent ou indisponible, avant ou juste après l'appel,
+        vaut un échec : HA saute alors l'appel sans lever d'erreur.
+        """
+        entite = clavier.data[CONF_ENTITE_ZHA]
+        if not self._disponible(entite):
+            self._oublier(ieee, renvoi)
+            self._retirer_echo(ieee, echo)
+            _LOGGER.warning(
+                "Retour d'état vers le clavier %s impossible (%s, panneau ZHA indisponible)",
+                clavier.title,
+                service,
+            )
+            return
         try:
             async with asyncio.timeout(DELAI_RENVOI):
                 await self._hass.services.async_call(
                     "alarm_control_panel",
                     service,
                     {
-                        "entity_id": clavier.data[CONF_ENTITE_ZHA],
+                        "entity_id": entite,
                         "code": clavier.data[CONF_CODE_MAITRE_ZHA],
                     },
                     blocking=True,
@@ -406,9 +420,7 @@ class Commandes:
         except TimeoutError:
             # Appel abandonné : son écho n'est plus attendu (pas de fenêtre ouverte).
             self._oublier(ieee, renvoi)
-            attendus = self._echos.get(ieee, [])
-            if echo in attendus:
-                attendus.remove(echo)
+            self._retirer_echo(ieee, echo)
             _LOGGER.warning(
                 "Retour d'état vers le clavier %s sans réponse après %s s (%s)",
                 clavier.title,
@@ -425,11 +437,27 @@ class Commandes:
                 type(err).__name__,
             )
         else:
-            if self._envoye.get(ieee) is renvoi:
-                renvoi.confirme = True
+            if not self._disponible(entite):
+                # Appel sauté par HA : rien n'est parvenu au clavier, pas d'écho.
+                self._oublier(ieee, renvoi)
+                self._retirer_echo(ieee, echo)
+                _LOGGER.warning(
+                    "Retour d'état vers le clavier %s impossible (%s, panneau ZHA indisponible)",
+                    clavier.title,
+                    service,
+                )
         finally:
             # La fenêtre de l'écho court depuis la fin de l'appel.
             echo[1] = dt_util.utcnow().timestamp() + DUREE_ECHO
+
+    def _disponible(self, entite: str) -> bool:
+        state = self._hass.states.get(entite)
+        return state is not None and state.state != STATE_UNAVAILABLE
+
+    def _retirer_echo(self, ieee: str, echo: list[Any]) -> None:
+        attendus = self._echos.get(ieee, [])
+        if echo in attendus:
+            attendus.remove(echo)
 
     def _oublier(self, ieee: str, renvoi: _Renvoi) -> None:
         """Renvoi en échec : l'état du clavier n'est plus connu, sauf si un
