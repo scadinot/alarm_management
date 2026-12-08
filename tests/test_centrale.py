@@ -552,6 +552,37 @@ async def test_restauration_illisible_notification_persistante(hass, freezer, ha
     assert "etat_inconnu_xyz" not in alarme[0]["message"]
 
 
+async def test_plateforme_en_echec_arrete_la_centrale(hass, freezer, monkeypatch):
+    """Ruling 32 : si la mise en place des plateformes lève, la centrale est
+    arrêtée avant que l'erreur remonte (aucune écoute ni minuterie laissée)."""
+    from custom_components.alarm_management.centrale import Centrale
+
+    arretees: list = []
+    arreter = Centrale.async_arreter
+
+    async def espion(self):
+        arretees.append(self)
+        await arreter(self)
+
+    async def echec(entry, platforms):
+        raise RuntimeError("plateforme en panne")
+
+    monkeypatch.setattr(Centrale, "async_arreter", espion)
+    monkeypatch.setattr(hass.config_entries, "async_forward_entry_setups", echec)
+    entree = MockConfigEntry(
+        domain=DOMAIN,
+        data={},
+        options=copy.deepcopy(OPTIONS_PAR_DEFAUT),
+        unique_id=DOMAIN,
+        title=TITRE,
+    )
+    entree.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    assert entree.state is ConfigEntryState.SETUP_ERROR
+    assert len(arretees) == 1 and arretees[0]._arretee
+
+
 async def test_premier_demarrage_silencieux(hass, freezer, caplog):
     entree = await installer(hass)
     assert entree.runtime_data.journal.lire() == []

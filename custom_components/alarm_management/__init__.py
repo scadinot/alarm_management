@@ -37,7 +37,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: AlarmManagementConfigEnt
         await centrale.async_arreter()
         raise
     entry.runtime_data = centrale
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        # Pas de centrale démarrée sans entrée chargée (écoutes, minuteries).
+        await centrale.async_arreter()
+        raise
     entry.async_on_unload(entry.add_update_listener(_async_recharger))
     return True
 
