@@ -17,6 +17,8 @@ _LOGGER = logging.getLogger(__name__)
 DUREE_ESSAI = 2
 DELAI_APPEL = 10.0  # secondes au plus par appel de service
 MESSAGE_RODAGE = "Sirène inhibée (rodage)"
+# Libellés des appels pour le journal d'un échec (jamais le texte de l'erreur).
+_ACTIONS = {"turn_on": "la mise en marche", "turn_off": "l'arrêt"}
 
 _Appel = tuple[str, str, dict[str, Any]]
 
@@ -35,6 +37,7 @@ class Sirenes:
     ``marche``, ``arret`` et ``essai`` lancent la commande en tâche suivie
     (annulée au déchargement) : la centrale n'attend jamais une sirène. En
     rodage, aucun appel : une mise en marche est seulement inscrite au journal.
+    Un appel en échec ou sans réponse est tracé et inscrit au journal.
     """
 
     def __init__(
@@ -155,26 +158,36 @@ class Sirenes:
         await asyncio.gather(*(self._appeler(*appel) for appel in appels))
 
     async def _appeler(self, domaine: str, service: str, donnees: dict[str, Any]) -> None:
-        """Appel de service borné ; un échec est tracé sans toucher aux autres."""
+        """Appel de service borné ; un échec est tracé et inscrit au journal,
+        sans toucher aux autres."""
+        entite = donnees[ATTR_ENTITY_ID]
+        action = _ACTIONS.get(service, service)
         try:
             async with asyncio.timeout(DELAI_APPEL):
                 await self._hass.services.async_call(domaine, service, donnees, blocking=True)
         except TimeoutError:
             _LOGGER.warning(
                 "Sirène %s : %s.%s sans réponse après %s s",
-                donnees[ATTR_ENTITY_ID],
+                entite,
                 domaine,
                 service,
                 DELAI_APPEL,
             )
+            accord = "restée" if service == "turn_on" else "resté"
+            self._noter(f"Sirène {entite} : {action} est {accord} sans réponse")
         except Exception as err:  # noqa: BLE001 - une sirène ne bloque pas les autres
             _LOGGER.warning(
                 "Sirène %s : %s.%s en échec (%s)",
-                donnees[ATTR_ENTITY_ID],
+                entite,
                 domaine,
                 service,
                 err,
             )
+            self._noter(f"Sirène {entite} : {action} a échoué")
+
+    def _noter(self, message: str) -> None:
+        if self._journaliser is not None:
+            self._journaliser(message)
 
 
 def _arrets(entites: Sequence[str]) -> list[_Appel]:

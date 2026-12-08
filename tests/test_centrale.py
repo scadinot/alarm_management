@@ -873,6 +873,53 @@ async def test_sirene_en_erreur_n_empeche_pas_les_autres(hass, freezer):
     await sirenes.async_arreter()
 
 
+async def test_sirene_en_echec_inscrite_au_journal(hass, freezer):
+    """Ruling 32 : un appel de sirène en échec est inscrit au journal (type
+    sirene), sans le texte de l'erreur."""
+
+    async def turn_on(call):
+        raise ValueError("panne interne")
+
+    async def turn_off(call):
+        raise ValueError("panne interne")
+
+    hass.services.async_register("siren", "turn_on", turn_on)
+    hass.services.async_register("siren", "turn_off", turn_off)
+    entree = await installer(
+        hass, personne("marie", "Marie", EMPREINTE_A), rodage=False, sirenes=[SIRENE]
+    )
+    centrale = entree.runtime_data
+    await stabiliser(hass, freezer)
+    await centrale.async_panique(par="test")
+    await hass.async_block_till_done()
+    assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+    await hass.async_block_till_done()
+    messages = [e.message for e in centrale.journal.lire(types={"sirene"})]
+    assert sorted(messages) == [
+        f"Sirène {SIRENE} : l'arrêt a échoué",
+        f"Sirène {SIRENE} : la mise en marche a échoué",
+    ]
+
+
+async def test_sirene_sans_reponse_inscrite_au_journal(hass, monkeypatch):
+    from custom_components.alarm_management import sirene as module_sirene
+
+    monkeypatch.setattr(module_sirene, "DELAI_APPEL", 0.01)
+    relache = asyncio.Event()
+
+    async def turn_on(call):
+        await relache.wait()
+
+    hass.services.async_register("siren", "turn_on", turn_on)
+    journal: list[str] = []
+    sirenes = Sirenes(hass, [SIRENE], False, journaliser=journal.append)
+    await sirenes.async_marche(None)
+    assert journal == [f"Sirène {SIRENE} : la mise en marche est restée sans réponse"]
+    relache.set()
+    await hass.async_block_till_done()
+    await sirenes.async_arreter()
+
+
 async def test_sirene_lente_ne_bloque_pas_l_arret(hass, freezer):
     relache = asyncio.Event()
     appels_vus = []
