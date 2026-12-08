@@ -529,8 +529,11 @@ class AlarmManagementPanel extends HTMLElement {
     const pile = (e.piles || {})[ident];
     if (!pile) return '<span class="marque m-ferme" title="Pile : non suivie" aria-label="Pile : non suivie">—</span>';
     const niveau = typeof pile.niveau === 'number' && Number.isFinite(pile.niveau) ? Math.round(pile.niveau) : null;
-    const texte = niveau !== null ? `🔋 ${niveau} %` : (pile.faible ? 'Faible' : 'OK');
-    const libelle = niveau !== null ? `Pile : ${niveau} %` : `Pile : ${pile.faible ? 'faible' : 'OK'}`;
+    // « faible » écrit en toutes lettres : l'orange seul ne suffit pas (lecteurs d'écran, daltonisme).
+    const texte = niveau !== null ? `🔋 ${niveau} %${pile.faible ? ' · faible' : ''}` : (pile.faible ? 'Faible' : 'OK');
+    const libelle = niveau !== null
+      ? `Pile${pile.faible ? ' faible' : ''} : ${niveau} %`
+      : `Pile : ${pile.faible ? 'faible' : 'OK'}`;
     return `<span class="marque${pile.faible ? ' m-pile' : ''}" title="${esc(libelle)}" aria-label="${esc(libelle)}">${esc(texte)}</span>`;
   }
 

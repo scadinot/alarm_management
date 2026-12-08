@@ -19,7 +19,7 @@ Les piles des télécommandes et des claviers sont suivies comme celles des capt
 
 ### Modifié
 
-- La marque « Pile faible » du panneau est remplacée par le niveau de pile, en orange sous le seuil (« — » sans pile).
+- La marque « Pile faible » du panneau est remplacée par le niveau de pile, en orange et suivi de « faible » sous le seuil (« — » sans pile).
 
 ## [0.1.0] — 2026-12-08
 
