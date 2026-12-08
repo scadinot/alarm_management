@@ -592,3 +592,70 @@ def test_retour_radio_en_ouvert_n_est_pas_une_activation():
     m.capteur("baie", F, 200.0)
     m.capteur("baie", O, 201.0)  # vraie réouverture
     assert m.etat is Etat.DECLENCHEE
+
+
+# ------------------------------------------- dernier état réel et défauts
+
+
+def test_capteur_hors_ligne_dernier_reel_ouvert_refuse_ou_exclu():
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.capteur("baie", O, 0.0)
+    m.capteur("baie", EtatCapteur.INJOIGNABLE, 5.0)
+    assert m.pret(Mode.NUIT) == ["baie"]
+    assert evenement(m.armer(Mode.NUIT, 6.0), "failed_to_arm").donnees["capteurs"] == ["baie"]
+
+    m = machine(capteur("baie", TypeCapteur.FENETRE, exclusion_auto=frozenset({Mode.NUIT})))
+    m.capteur("baie", O, 0.0)
+    m.capteur("baie", EtatCapteur.INCONNU, 5.0)
+    eff = m.armer(Mode.NUIT, 6.0)
+    assert m.etat is Etat.NUIT and evenement(eff, "armed").donnees["exclus"] == ["baie"]
+
+    # Délai de sortie : accepté, puis réévalué à la fin de la marche.
+    m = machine(capteur("pir", TypeCapteur.MOUVEMENT))
+    m.capteur("pir", O, 0.0)
+    m.capteur("pir", EtatCapteur.INJOIGNABLE, 5.0)
+    m.armer(Mode.ABSENT, 6.0)
+    assert noms(m.tic(66.0)) == ["armed", "pending"]
+
+    # Fin de sirène : un capteur hors ligne resté ouvert est exclu.
+    m = machine(capteur("baie", TypeCapteur.FENETRE))
+    m.armer(Mode.NUIT, 0.0)
+    m.capteur("baie", O, 10.0)
+    m.capteur("baie", EtatCapteur.INJOIGNABLE, 20.0)
+    m.tic(190.0)
+    assert m.etat is Etat.NUIT and "baie" in m.exclus
+
+
+def test_si_injoignable_deja_en_defaut_a_la_marche():
+    m = machine(capteur("baie", TypeCapteur.FENETRE, si_injoignable=True))
+    m.capteur("baie", F, 0.0)
+    m.capteur("baie", EtatCapteur.INJOIGNABLE, 0.0)
+    assert noms(m.tic(900.0)) == ["sensor_fault"] and m.etat is Etat.ARRETEE
+    assert m.pret(Mode.NUIT) == ["baie"]
+    assert noms(m.armer(Mode.NUIT, 1000.0)) == ["failed_to_arm"]
+
+    m = machine(capteur("baie", TypeCapteur.FENETRE, si_injoignable=True,
+                        exclusion_auto=frozenset({Mode.NUIT})))
+    m.capteur("baie", EtatCapteur.INJOIGNABLE, 0.0)
+    m.tic(900.0)
+    eff = m.armer(Mode.NUIT, 1000.0)
+    assert m.etat is Etat.NUIT and evenement(eff, "armed").donnees["exclus"] == ["baie"]
+
+    # Délai de sortie : la marche est acceptée, le défaut déclenche à sa fin.
+    m = machine(capteur("pir", TypeCapteur.MOUVEMENT, si_injoignable=True))
+    m.capteur("pir", EtatCapteur.INJOIGNABLE, 0.0)
+    m.tic(900.0)
+    assert m.pret(Mode.ABSENT) == []
+    m.armer(Mode.ABSENT, 1000.0)
+    assert noms(m.tic(1060.0)) == ["armed", "pending"]
+
+
+def test_supervision_echue_pendant_la_marche_rattrapee():
+    m = machine(capteur("pir", TypeCapteur.MOUVEMENT, si_injoignable=True))
+    m.capteur("pir", F, 0.0)
+    m.capteur("pir", EtatCapteur.INJOIGNABLE, 0.0)
+    m.armer(Mode.ABSENT, 870.0)  # fin de marche à 930
+    eff = m.tic(900.0)
+    assert noms(eff) == ["sensor_fault"] and m.etat is Etat.MISE_EN_MARCHE
+    eff = m.tic(930.0)
+    assert noms(eff) == ["armed", "pending"] and m.etat is Etat.EN_ATTENTE

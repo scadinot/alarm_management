@@ -321,7 +321,12 @@ class Machine:
         ]
 
     def _ouvert(self, ident: str) -> bool:
-        return self.etats.get(ident) is EtatCapteur.OUVERT
+        """Capteur actif : dernier état réel ouvert (même s'il est hors ligne
+        depuis), ou « déclencher si injoignable » et en défaut de supervision."""
+        if self._reels.get(ident) is EtatCapteur.OUVERT:
+            return True
+        c = self.capteurs.get(ident)
+        return c is not None and c.si_injoignable and ident in self.en_defaut
 
     def _refus(self, mode: Mode, raison: str, capteurs: list[str]) -> Evenement:
         return Evenement(
@@ -424,7 +429,7 @@ class Machine:
         # Capteurs activés pendant la panique et toujours actifs : règles normales.
         for ident in sorted(self._pendant_panique):
             c = self.capteurs[ident]
-            if self._ouvert(ident) or (c.si_injoignable and ident in self.en_defaut):
+            if self._ouvert(ident):
                 suite += self._activation(c, maintenant)
         self._pendant_panique = set()
         suite += self._echeance_principale(maintenant)
