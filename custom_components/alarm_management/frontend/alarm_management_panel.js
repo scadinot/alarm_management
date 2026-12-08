@@ -224,6 +224,17 @@ class AlarmManagementPanel extends HTMLElement {
   }
 
   _surEtat(etat) {
+    if (etat && etat.disponible === false) {
+      // Entrée déchargée ou en erreur : plus rien ne surveille. L'ancien état et
+      // les commandes disparaissent jusqu'au prochain état complet.
+      this._etat = null;
+      this._indispo = "l'intégration est arrêtée ou en erreur";
+      this._avis = null;
+      this._forcer = null;
+      this._oublierCode();
+      this._rendre();
+      return;
+    }
     this._etat = etat;
     this._recu = Date.now();
     this._indispo = null;

@@ -41,6 +41,13 @@ MESSAGES = {
     REFUS: "Commande refusée.",
 }
 
+# Événement d'abonnement : plus aucune centrale ne tourne pour cette entrée.
+INDISPONIBLE = {"disponible": False}
+# États de passage (rechargement) : rien n'est envoyé.
+_TRANSITOIRES = frozenset(
+    {ConfigEntryState.SETUP_IN_PROGRESS, ConfigEntryState.UNLOAD_IN_PROGRESS}
+)
+
 # Le code est accepté tel quel (texte ou nombre) : une erreur de format sur ce
 # champ renverrait sa valeur dans la réponse et dans la trace de HA.
 CODE = vol.Any(None, vol.Coerce(str))
@@ -113,6 +120,8 @@ def ws_abonner(
 
     L'abonnement suit l'entrée : à un rechargement, il passe à la nouvelle
     centrale et renvoie son état ; il prend fin à la fermeture de la connexion.
+    Entrée déchargée, désactivée ou en erreur : un événement ``INDISPONIBLE``
+    (le panneau n'affiche pas un état que plus rien ne surveille).
     """
     if (entree := _entree(hass)) is None:
         _erreur(connection, msg["id"], PAS_DE_CENTRALE)
@@ -135,6 +144,8 @@ def ws_abonner(
         if entree.state is ConfigEntryState.LOADED:
             ecoute.append(entree.runtime_data.ecouter(envoyer))
             envoyer()
+        elif entree.state not in _TRANSITOIRES:
+            connection.send_message(websocket_api.event_message(ident, INDISPONIBLE))
 
     ne_plus_suivre = entree.async_on_state_change(suivre)
     ecoute.append(entree.runtime_data.ecouter(envoyer))

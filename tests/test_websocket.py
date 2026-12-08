@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -159,6 +160,42 @@ async def test_ws_abonnement_recoit_changement(hass, freezer, hass_ws_client):
     await client.ws.close()
     await hass.async_block_till_done()
     assert len(entree.runtime_data._ecouteurs) == ecouteurs - 1
+
+
+async def test_ws_abonnement_signale_l_indisponibilite(hass, freezer, hass_ws_client):
+    """Entrée en erreur ou déchargée : le panneau ne garde pas l'ancien état."""
+    entree = await installer(hass)
+    await stabiliser(hass, freezer)
+    client = await ouvrir(hass, hass_ws_client)
+    assert (await client.envoyer("abonner"))["success"]
+    assert (await client.envoyer("armer", mode="armed_night"))["success"]
+    assert (await client.vider(hass))[-1]["etat"] == "armed_night"
+
+    # Rechargement dont la mise en place échoue : entrée en SETUP_ERROR.
+    with patch(
+        "custom_components.alarm_management.centrale.Centrale.async_demarrer",
+        side_effect=RuntimeError("panne simulée"),
+    ):
+        await hass.config_entries.async_reload(entree.entry_id)
+        await hass.async_block_till_done()
+    assert entree.state is ConfigEntryState.SETUP_ERROR
+    evenements = await client.vider(hass)
+    assert evenements and evenements[-1] == {"disponible": False}
+    assert all(e.get("etat") != "armed_night" for e in evenements)
+
+    # Remise en place : l'état complet revient.
+    assert await hass.config_entries.async_reload(entree.entry_id)
+    await hass.async_block_till_done()
+    evenements = await client.vider(hass)
+    assert evenements[-1] == attendu(entree)
+
+    # Déchargement (entrée désactivée, par exemple) : indisponible aussi.
+    await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+    assert entree.state is ConfigEntryState.NOT_LOADED
+    # `etat` répond pas_de_centrale : il ne sert pas de barrière ici.
+    message = await client.ws.receive_json()
+    assert message["type"] == "event" and message["event"] == {"disponible": False}
 
 
 async def test_ws_journal_filtre_et_limite(hass, freezer, hass_ws_client):
