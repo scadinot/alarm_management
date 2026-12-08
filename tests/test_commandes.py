@@ -687,6 +687,63 @@ async def test_clavier_retour_en_echec_ne_bloque_pas(hass, freezer, caplog):
     assert MAITRE not in traces(caplog) and CODE_A not in traces(caplog)
 
 
+async def test_clavier_renvoi_en_echec_retente_au_meme_etat(hass, freezer):
+    """Copilot 4841974511 : un renvoi en échec (ZHA indisponible) n'est pas
+    mémorisé comme envoyé ; le même état, renotifié une fois ZHA revenu, est
+    renvoyé."""
+
+    async def echec(call):
+        raise HomeAssistantError("panneau ZHA indisponible")
+
+    for service in SERVICES_RETOUR:
+        hass.services.async_register("alarm_control_panel", service, echec)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    centrale = entree.runtime_data
+    retour = Retour(hass)  # ZHA revenu
+    await centrale.async_exclure("inconnu", True)  # notification, même état
+    await hass.async_block_till_done()
+    assert retour.appels() == [("alarm_disarm", {"entity_id": PANNEAU_ZHA, "code": MAITRE})]
+    # Confirmé : une nouvelle notification du même état ne renvoie plus rien.
+    await centrale.async_exclure("inconnu", True)
+    await hass.async_block_till_done()
+    assert retour.total() == 1
+
+
+async def test_clavier_renvoi_ancien_en_echec_garde_le_plus_recent(hass, freezer):
+    """Un renvoi plus ancien qui échoue après un renvoi plus récent n'efface
+    pas la mémoire de ce dernier."""
+    retour = Retour(hass)
+    relache = asyncio.Event()
+
+    async def nuit_lente_puis_echec(call):
+        await relache.wait()
+        raise HomeAssistantError("panneau ZHA indisponible")
+
+    hass.services.async_register(
+        "alarm_control_panel", "alarm_arm_night", nuit_lente_puis_echec
+    )
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    centrale = entree.runtime_data
+    try:
+        assert retour.nombre("alarm_disarm") == 1  # démarrage
+        assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+        for _ in range(5):
+            await asyncio.sleep(0)  # renvoi Nuit en cours
+        assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+        await asyncio.sleep(0)
+        assert retour.nombre("alarm_disarm") == 2  # renvoi plus récent, confirmé
+    finally:
+        relache.set()
+        await hass.async_block_till_done()
+    await centrale.async_exclure("inconnu", True)  # notification, même état
+    await hass.async_block_till_done()
+    assert retour.nombre("alarm_disarm") == 2
+
+
 # --- Télécommandes --------------------------------------------------------------
 
 

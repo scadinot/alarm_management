@@ -9,7 +9,9 @@
   une trame ``arm`` au code maître est donc toujours ignorée, jamais vérifiée
   ni comptée (pas de boucle, pas de code faux) ; l'écho ``panic`` d'un
   ``alarm_trigger`` est attendu pendant l'appel et 5 s après sa fin. Un appel
-  de renvoi est borné à 10 s ; au-delà, l'écho n'est plus attendu. En rodage,
+  de renvoi est borné à 10 s ; au-delà, l'écho n'est plus attendu. Un renvoi
+  en échec n'est pas tenu pour reçu : le même état est renvoyé à la
+  notification suivante de la centrale. En rodage,
   le déclenchement n'est pas renvoyé (``alarm_trigger`` ferait sonner le
   clavier) ; les autres états le sont.
   ZHA traitant aussi chaque trame du clavier, toute trame qui n'est pas un
@@ -100,6 +102,18 @@ type Action = Callable[[], Coroutine[Any, Any, Any]]
 MESSAGE_RODAGE_COUPE = "commande de l'ancienne centrale ignorée, rodage coupé"
 
 
+class _Renvoi:
+    """Renvoi d'un état à un clavier : en cours, puis confirmé quand le service
+    a réussi. Son identité sert de jeton : seul le renvoi le plus récent d'un
+    clavier peut se confirmer ou, en échec, effacer la mémoire."""
+
+    __slots__ = ("confirme", "etat")
+
+    def __init__(self, etat: Etat) -> None:
+        self.etat = etat
+        self.confirme = False
+
+
 class Commandes:
     """Écoute des claviers et télécommandes d'une centrale."""
 
@@ -126,7 +140,8 @@ class Commandes:
         self._desabonnements: list[CALLBACK_TYPE] = []
         self._debut = 0.0
         self._horodatages: dict[str, str] = {}  # dernier horodatage des entités event
-        self._envoye: dict[str, Etat] = {}  # dernier état renvoyé, par clavier
+        # Dernier renvoi par clavier (en cours ou confirmé) ; absent : rien de sûr.
+        self._envoye: dict[str, _Renvoi] = {}
         # Échos attendus par clavier : [clé, fin] ; fin None tant que l'appel court.
         self._echos: dict[str, list[list[Any]]] = {}
 
@@ -345,7 +360,7 @@ class Commandes:
 
     @callback
     def _renvoyer(self, etat: Etat, ieees: list[str]) -> None:
-        """Renvoie ``etat`` aux claviers qui ne l'ont pas déjà reçu."""
+        """Renvoie ``etat`` aux claviers qui ne l'ont pas déjà reçu (ou en cours)."""
         if (retour := RETOURS.get(etat)) is None:
             return  # mise en marche, délai d'entrée : rien n'est renvoyé
         if etat is Etat.DECLENCHEE and self._rodage():
@@ -353,20 +368,30 @@ class Commandes:
         service, cle = retour
         for ieee in ieees:
             clavier = self._claviers[ieee]
-            if not self._retour(clavier) or self._envoye.get(ieee) is etat:
+            if not self._retour(clavier):
                 continue
-            self._envoye[ieee] = etat
+            if (precedent := self._envoye.get(ieee)) is not None and precedent.etat is etat:
+                continue
+            renvoi = _Renvoi(etat)
+            self._envoye[ieee] = renvoi
             echo: list[Any] = [cle, None]  # attendu tant que l'appel court
             self._echos.setdefault(ieee, []).append(echo)
             self._entry.async_create_task(
                 self._hass,
-                self._async_renvoyer(ieee, clavier, service, echo),
+                self._async_renvoyer(ieee, clavier, service, echo, renvoi),
                 f"{DOMAIN} retour clavier",
             )
 
     async def _async_renvoyer(
-        self, ieee: str, clavier: ConfigSubentry, service: str, echo: list[Any]
+        self,
+        ieee: str,
+        clavier: ConfigSubentry,
+        service: str,
+        echo: list[Any],
+        renvoi: _Renvoi,
     ) -> None:
+        """Appel du service ; confirmé s'il réussit, oublié s'il échoue (le même
+        état sera renvoyé à la prochaine notification), sauf renvoi plus récent."""
         try:
             async with asyncio.timeout(DELAI_RENVOI):
                 await self._hass.services.async_call(
@@ -380,6 +405,7 @@ class Commandes:
                 )
         except TimeoutError:
             # Appel abandonné : son écho n'est plus attendu (pas de fenêtre ouverte).
+            self._oublier(ieee, renvoi)
             attendus = self._echos.get(ieee, [])
             if echo in attendus:
                 attendus.remove(echo)
@@ -390,6 +416,7 @@ class Commandes:
                 service,
             )
         except Exception as err:  # noqa: BLE001 - le retour ne bloque jamais la centrale
+            self._oublier(ieee, renvoi)
             # Ni code ni données de l'appel dans la trace.
             _LOGGER.warning(
                 "Retour d'état vers le clavier %s impossible (%s, %s)",
@@ -397,9 +424,18 @@ class Commandes:
                 service,
                 type(err).__name__,
             )
+        else:
+            if self._envoye.get(ieee) is renvoi:
+                renvoi.confirme = True
         finally:
             # La fenêtre de l'écho court depuis la fin de l'appel.
             echo[1] = dt_util.utcnow().timestamp() + DUREE_ECHO
+
+    def _oublier(self, ieee: str, renvoi: _Renvoi) -> None:
+        """Renvoi en échec : l'état du clavier n'est plus connu, sauf si un
+        renvoi plus récent a pris la place (il décide alors seul)."""
+        if self._envoye.get(ieee) is renvoi:
+            del self._envoye[ieee]
 
     # ------------------------------------------------------------- outils
 
