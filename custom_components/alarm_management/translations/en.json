@@ -204,7 +204,7 @@
           },
           "data_description": {
             "arret_autorise": "Owning the remote is enough to disarm, without a code.",
-            "entite_pile": "Proposed from the same device when there is one; leave empty to follow no battery."
+            "entite_pile": "Empty = the same device's battery, if it has one."
           },
           "sections": {
             "actions": {
@@ -232,7 +232,7 @@
           },
           "data_description": {
             "arret_autorise": "Owning the remote is enough to disarm, without a code.",
-            "entite_pile": "Proposed from the same device when there is one; leave empty to follow no battery."
+            "entite_pile": "Empty = no battery tracking."
           },
           "sections": {
             "actions": {
@@ -275,7 +275,7 @@
           },
           "data_description": {
             "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Empty when editing = current code kept.",
-            "entite_pile": "Proposed from the same device when there is one; leave empty to follow no battery."
+            "entite_pile": "Empty = the same device's battery, if it has one."
           }
         },
         "reconfigure": {
@@ -289,7 +289,7 @@
           },
           "data_description": {
             "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Empty when editing = current code kept.",
-            "entite_pile": "Proposed from the same device when there is one; leave empty to follow no battery."
+            "entite_pile": "Empty = no battery tracking."
           }
         }
       },

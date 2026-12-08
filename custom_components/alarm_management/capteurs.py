@@ -104,15 +104,19 @@ class SuiviPiles:
         self._arret: CALLBACK_TYPE | None = None
 
     def instantane(self) -> list[str]:
-        """Capteurs dont la pile est faible (JSON pur)."""
+        """Appareils dont la pile est faible (JSON pur)."""
         return sorted(self._faibles)
 
     def niveaux(self) -> dict[str, dict[str, Any]]:
         """Dernier niveau lu de chaque appareil dont la pile a été lue (JSON pur)."""
-        return {
+        niveaux = {
             i: {"niveau": n, "faible": i in self._faibles}
-            for i, n in sorted(self._niveaux.items())
+            for i, n in self._niveaux.items()
         }
+        # Pile faible restaurée dont l'entité est illisible : « faible » sans niveau.
+        for ident in self._faibles - niveaux.keys():
+            niveaux[ident] = {"niveau": None, "faible": True}
+        return dict(sorted(niveaux.items()))
 
     def restaurer(self, donnees: object) -> None:
         """Reprend l'instantané ; ignore ce qui n'est pas une liste de capteurs connus

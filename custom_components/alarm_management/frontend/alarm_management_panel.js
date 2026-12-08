@@ -527,7 +527,7 @@ class AlarmManagementPanel extends HTMLElement {
 
   _pile(ident, e) {
     const pile = (e.piles || {})[ident];
-    if (!pile) return '<span class="marque m-ferme" title="Pile : inconnue" aria-label="Pile : inconnue">—</span>';
+    if (!pile) return '<span class="marque m-ferme" title="Pile : non suivie" aria-label="Pile : non suivie">—</span>';
     const niveau = typeof pile.niveau === 'number' && Number.isFinite(pile.niveau) ? Math.round(pile.niveau) : null;
     const texte = niveau !== null ? `🔋 ${niveau} %` : (pile.faible ? 'Faible' : 'OK');
     const libelle = niveau !== null ? `Pile : ${niveau} %` : `Pile : ${pile.faible ? 'faible' : 'OK'}`;

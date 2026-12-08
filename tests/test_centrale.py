@@ -1395,6 +1395,17 @@ async def test_pile_telecommande_restauree_sans_nouveau_signal(hass, freezer, ha
     assert faibles == []
 
 
+async def test_pile_faible_restauree_entite_illisible_reste_faible(hass, freezer, hass_storage):
+    """Pile faible avant l'arrêt, entité indisponible au redémarrage : « faible » sans niveau."""
+    pile = "sensor.alarme_sc_batterie"
+    hass.states.async_set(pile, "unavailable")
+    hass_storage[CLE_ETAT] = {"version": 1, "minor_version": 1, "key": CLE_ETAT, "data": {"piles": ["sc"]}}
+    entree = await installer(hass, telecommande("sc", "event.alarme_sc", entite_pile=pile))
+    etat = entree.runtime_data.etat_public()
+    assert etat["piles_faibles"] == ["sc"]
+    assert etat["piles"]["sc"] == {"niveau": None, "faible": True}
+
+
 async def test_telecommande_sans_pile_absente_des_piles(hass, freezer):
     entree = await installer(hass, telecommande("t", "event.t"))
     etat = entree.runtime_data.etat_public()

@@ -605,9 +605,15 @@ class TelecommandeFlow(ConfigSubentryFlow):
         )
 
     def _valider(
-        self, saisie: dict[str, Any]
+        self,
+        saisie: dict[str, Any],
+        ancienne_centrale: bool = False,
     ) -> tuple[dict[str, str], dict[str, Any]]:
-        """Erreurs et données de la sous-entrée (sans la pile, laissée à l'appelant)."""
+        """Erreurs et données de la sous-entrée (sans la pile, laissée à l'appelant).
+
+        ``ancienne_centrale`` : valeur déjà enregistrée, reprise hors rodage où
+        le champ n'est pas affiché (en rodage, la saisie fait foi).
+        """
         rodage = bool(self._get_entry().options.get(CONF_RODAGE, False))
         erreurs: dict[str, str] = {}
         if not _texte(saisie.get(CHAMP_NOM)):
@@ -634,9 +640,11 @@ class TelecommandeFlow(ConfigSubentryFlow):
                 for action in ACTIONS_TELECOMMANDE
             },
             CONF_ARRET_AUTORISE: bool(saisie[CONF_ARRET_AUTORISE]),
-            # Hors rodage, le champ est absent : toujours faux.
-            CONF_ANCIENNE_CENTRALE: rodage
-            and bool(saisie.get(CONF_ANCIENNE_CENTRALE, False)),
+            # Hors rodage, le champ est absent : on garde la valeur enregistrée
+            # (faux à la création).
+            CONF_ANCIENNE_CENTRALE: bool(saisie.get(CONF_ANCIENNE_CENTRALE, False))
+            if rodage
+            else ancienne_centrale,
             CONF_ENTITE_PILE: _texte(saisie.get(CONF_ENTITE_PILE)),
         }
 
@@ -662,13 +670,24 @@ class TelecommandeFlow(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Modification ; un champ pile vidé reste vide (pas de reproposition)."""
+        """Modification ; un champ pile vidé reste vide (pas de reproposition).
+
+        Seule une sous-entrée d'avant la 0.1.1 (sans clé de pile) se voit
+        suggérer la pile de son appareil.
+        """
         sous_entree = self._get_reconfigure_subentry()
         if user_input is None:
-            return self._afficher(
-                "reconfigure", {**sous_entree.data, CHAMP_NOM: sous_entree.title}, {}
-            )
-        erreurs, donnees = self._valider(user_input)
+            suggestions = {**sous_entree.data, CHAMP_NOM: sous_entree.title}
+            if CONF_ENTITE_PILE not in sous_entree.data:
+                suggestions[CONF_ENTITE_PILE] = pile_de_l_appareil(
+                    self.hass,
+                    entite=sous_entree.data.get(CONF_ENTITE_EVENT),
+                    ieee=sous_entree.data.get(CONF_IEEE),
+                )
+            return self._afficher("reconfigure", suggestions, {})
+        erreurs, donnees = self._valider(
+            user_input, bool(sous_entree.data.get(CONF_ANCIENNE_CENTRALE, False))
+        )
         if erreurs:
             return self._afficher("reconfigure", user_input, erreurs)
         return self.async_update_and_abort(
@@ -777,9 +796,14 @@ class ClavierFlow(ConfigSubentryFlow):
         """Modification ; code maître vide = gardé, pile vidée = reste vide."""
         sous_entree = self._get_reconfigure_subentry()
         if user_input is None:
-            return self._afficher(
-                "reconfigure", {**sous_entree.data, CHAMP_NOM: sous_entree.title}, {}
-            )
+            suggestions = {**sous_entree.data, CHAMP_NOM: sous_entree.title}
+            if CONF_ENTITE_PILE not in sous_entree.data:
+                # Sous-entrée d'avant la 0.1.1 : on propose la pile de l'appareil.
+                zha = sous_entree.data.get(CONF_ENTITE_ZHA)
+                suggestions[CONF_ENTITE_PILE] = pile_de_l_appareil(
+                    self.hass, ieee=sous_entree.data.get(CONF_IEEE)
+                ) or (pile_de_l_appareil(self.hass, entite=zha) if zha else None)
+            return self._afficher("reconfigure", suggestions, {})
         erreurs, donnees = await self._valider(user_input)
         if erreurs:
             return self._afficher("reconfigure", user_input, erreurs)

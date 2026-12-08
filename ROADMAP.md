@@ -7,13 +7,14 @@ Ce document recense les lots à venir. Le contenu détaillé de chacun est dans 
 | Version | Lot | Contenu | État |
 |---|---|---|---|
 | 0.1.0 | 1 — Centrale | modes, délais, capteurs, codes, clavier et télécommandes, sirène, journal, panneau, rodage | **livré** |
+| 0.1.1 | 1 — Centrale | piles des télécommandes et des claviers suivies, niveaux de pile dans le panneau | **livré** |
 | 0.2.0 | 2 — Alertes | catégories, cascade, appels, SMS, acquittement, notifications, surveillance de la chaîne, secours | à venir |
 | 0.3.0 | 3 — Téléphone entrant | menu vocal complet, marche, arrêt et acquittement par téléphone, commandes par SMS | à venir |
 | 0.4.0 | 4 — Compléments | caméras, éclairage, volets, annonces, carillon, `shutters_management`, essai mensuel | à venir |
 
 ## Statut actuel
 
-La version courante est **0.1.0**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
+La version courante est **0.1.1**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
 
 ## Avant la sortie du rodage (0.1.x)
 

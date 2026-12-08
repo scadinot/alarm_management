@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+from types import MappingProxyType
 
+from homeassistant.config_entries import ConfigSubentry
 from homeassistant.data_entry_flow import FlowResultType, section
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -758,6 +760,124 @@ async def test_telecommande_reconfigure_pile_videe(hass, entree):
     )
     assert result["reason"] == "reconfigure_successful"
     assert entree.subentries[t.subentry_id].data["entite_pile"] is None
+
+
+async def test_telecommande_reconfigure_hors_rodage_garde_ancienne_centrale(hass, entree):
+    """Reconfigurer hors rodage ne fait pas d'une ancienne centrale une télécommande active."""
+    entree.add_to_hass(hass)
+    await _sous_entree(
+        hass, entree, "telecommande",
+        {
+            "nom": "Meiantech", "source": "event", "entite_event": "event.porte_cles",
+            "actions": {}, "ancienne_centrale": True,
+        },
+    )
+    (t,) = _sous_entrees(entree, "telecommande")
+    assert t.data["ancienne_centrale"] is True
+    hass.config_entries.async_update_entry(
+        entree, options={**entree.options, "rodage": False}
+    )
+    _, result = await _reconfigurer(
+        hass, entree, t,
+        {"nom": "Meiantech", "source": "event", "entite_event": "event.porte_cles", "actions": {}},
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert entree.subentries[t.subentry_id].data["ancienne_centrale"] is True
+
+
+async def test_telecommande_reconfigure_erreur_reaffiche_le_formulaire(hass, entree):
+    entree.add_to_hass(hass)
+    await _sous_entree(
+        hass, entree, "telecommande",
+        {"nom": "T", "source": "zha", "ieee": "00158D0001A2B3C4", "actions": {}},
+    )
+    (t,) = _sous_entrees(entree, "telecommande")
+    _, result = await _reconfigurer(
+        hass, entree, t, {"nom": "T", "source": "zha", "ieee": "zz", "actions": {}}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {"ieee": "ieee_invalide"}
+    assert entree.subentries[t.subentry_id].data["ieee"] == "00:15:8d:00:01:a2:b3:c4"
+
+
+def _ancienne_sous_entree(hass, entree, type_, donnees):
+    """Sous-entrée d'avant la 0.1.1 : sans la clé ``entite_pile``."""
+    hass.config_entries.async_add_subentry(
+        entree,
+        ConfigSubentry(
+            data=MappingProxyType(donnees), subentry_type=type_,
+            title="Ancienne", unique_id=None,
+        ),
+    )
+    return _sous_entrees(entree, type_)[0]
+
+
+async def test_telecommande_ancienne_sans_cle_pile_suggeree_a_la_reconfiguration(hass, entree):
+    entree.add_to_hass(hass)
+    pile = _telecommande_avec_pile(hass)
+    t = _ancienne_sous_entree(
+        hass, entree, "telecommande",
+        {
+            "source": "event", "entite_event": "event.porte_cles", "ieee": None,
+            "actions": {}, "arret_autorise": False, "ancienne_centrale": False,
+        },
+    )
+    formulaire, _ = await _reconfigurer(
+        hass, entree, t,
+        {"nom": "T", "source": "event", "entite_event": "event.porte_cles", "actions": {}},
+    )
+    assert _suggere(formulaire["data_schema"], "entite_pile") == pile
+
+
+async def test_telecommande_pile_none_rien_suggere_a_la_reconfiguration(hass, entree):
+    entree.add_to_hass(hass)
+    _telecommande_avec_pile(hass)
+    t = _ancienne_sous_entree(
+        hass, entree, "telecommande",
+        {
+            "source": "event", "entite_event": "event.porte_cles", "ieee": None,
+            "actions": {}, "arret_autorise": False, "ancienne_centrale": False,
+            "entite_pile": None,
+        },
+    )
+    formulaire, _ = await _reconfigurer(
+        hass, entree, t,
+        {"nom": "T", "source": "event", "entite_event": "event.porte_cles", "actions": {}},
+    )
+    assert _suggere(formulaire["data_schema"], "entite_pile") is None
+
+
+async def test_clavier_ancien_sans_cle_pile_suggeree_a_la_reconfiguration(hass, entree):
+    entree.add_to_hass(hass)
+    pile = _clavier_avec_pile(hass, ieee="00:0d:6f:00:0a:90:69:e7")
+    c = _ancienne_sous_entree(
+        hass, entree, "clavier",
+        {"ieee": "00:0d:6f:00:0a:90:69:e7", "entite_zha": None, "code_maitre_zha": "4321"},
+    )
+    formulaire, _ = await _reconfigurer(
+        hass, entree, c, {"nom": "C", "ieee": "000D6F000A9069E7"}
+    )
+    schema = formulaire["data_schema"]
+    assert _suggere(schema, "entite_pile") == pile
+    assert _suggere(schema, "code_maitre_zha") is None
+    assert "4321" not in json.dumps(formulaire, default=str)
+
+
+async def test_clavier_pile_none_rien_suggere_a_la_reconfiguration(hass, entree):
+    entree.add_to_hass(hass)
+    _clavier_avec_pile(hass, ieee="00:0d:6f:00:0a:90:69:e7")
+    c = _ancienne_sous_entree(
+        hass, entree, "clavier",
+        {
+            "ieee": "00:0d:6f:00:0a:90:69:e7", "entite_zha": None,
+            "code_maitre_zha": "", "entite_pile": None,
+        },
+    )
+    formulaire, _ = await _reconfigurer(
+        hass, entree, c, {"nom": "C", "ieee": "000D6F000A9069E7"}
+    )
+    assert _suggere(formulaire["data_schema"], "entite_pile") is None
 
 
 async def test_telecommande_source_incomplete(hass, entree):

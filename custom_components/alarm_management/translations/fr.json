@@ -204,7 +204,7 @@
           },
           "data_description": {
             "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code.",
-            "entite_pile": "Proposée d'après le même appareil s'il y en a un ; vide = pas de suivi de pile."
+            "entite_pile": "Vide = pile du même appareil, s'il y en a une."
           },
           "sections": {
             "actions": {
@@ -232,7 +232,7 @@
           },
           "data_description": {
             "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code.",
-            "entite_pile": "Proposée d'après le même appareil s'il y en a un ; vide = pas de suivi de pile."
+            "entite_pile": "Vide = pas de suivi de pile."
           },
           "sections": {
             "actions": {
@@ -275,7 +275,7 @@
           },
           "data_description": {
             "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Vide à la modification = code actuel conservé.",
-            "entite_pile": "Proposée d'après le même appareil s'il y en a un ; vide = pas de suivi de pile."
+            "entite_pile": "Vide = pile du même appareil, s'il y en a une."
           }
         },
         "reconfigure": {
@@ -289,7 +289,7 @@
           },
           "data_description": {
             "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Vide à la modification = code actuel conservé.",
-            "entite_pile": "Proposée d'après le même appareil s'il y en a un ; vide = pas de suivi de pile."
+            "entite_pile": "Vide = pas de suivi de pile."
           }
         }
       },
