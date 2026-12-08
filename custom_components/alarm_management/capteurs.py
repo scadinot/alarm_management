@@ -13,6 +13,7 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util import dt as dt_util
 
 from .machine import EtatCapteur
 
@@ -51,13 +52,23 @@ def horodatage_event(state: State | None) -> str | None:
     return state.state
 
 
-def impulsion(state: State | None, dernier: str | None) -> bool:
+def impulsion(
+    state: State | None, dernier: str | None, *, apres: float | None = None
+) -> bool:
     """Vrai si ``state`` porte un horodatage nouveau par rapport à ``dernier``.
 
     Un retour d'``unavailable`` au même horodatage n'est pas une détection.
+    Sans horodatage de référence (entité hors service ou absente au
+    démarrage), seul un horodatage postérieur à ``apres`` (mise en place de la
+    centrale) compte : un horodatage restauré, plus ancien, est le repos.
     """
     horodatage = horodatage_event(state)
-    return horodatage is not None and horodatage != dernier
+    if horodatage is None or horodatage == dernier:
+        return False
+    if dernier is not None or apres is None:
+        return True
+    date = dt_util.parse_datetime(horodatage)
+    return date is not None and date.timestamp() > apres
 
 
 def _pile_faible(state: State | None, seuil: float) -> tuple[bool, float | None] | None:

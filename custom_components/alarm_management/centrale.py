@@ -19,6 +19,7 @@ import logging
 import math
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
+from functools import partial
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -196,6 +197,7 @@ class Centrale:
         self._demarree = False  # machine.demarrer appelé
         self._arretee = False  # entrée déchargée
         self._minuterie: CALLBACK_TYPE | None = None
+        self._jeton = 0  # identifie la minuterie en place
         self._desabonnements: list[CALLBACK_TYPE] = []
         self._ecouteurs: list[Callable[[], None]] = []
         self._horodatages: dict[str, str] = {}  # dernier horodatage des entités event
@@ -218,8 +220,8 @@ class Centrale:
     async def async_demarrer(self) -> None:
         """Restaure l'état puis démarre la machine (stabilisation, spec § 5.11).
 
-        HA déjà démarré (rechargement) : fin de stabilisation à maintenant +
-        30 s. Sinon la machine démarre à la fin du démarrage de HA (fin + 30 s),
+        HA déjà démarré (rechargement) : pas de stabilisation, les capteurs
+        sont réévalués tout de suite. Sinon la machine démarre à la fin du démarrage de HA (fin + 30 s),
         au plus tard à mise en place + 90 s (fin à + 120 s), ou dès la première
         commande (fin à + 120 s). Avant, aucun changement de capteur n'est
         transmis et aucune minuterie n'est posée.
@@ -229,7 +231,9 @@ class Centrale:
         self._debut = self._maintenant()
         self._restaurer(donnees, self._debut)
         if self._hass.state is CoreState.running:
-            await self._async_lancer(self._debut + STABILISATION)
+            # Rechargement : réévaluation immédiate, sans stabilisation (un
+            # changement de capteur juste après ne doit pas être perdu).
+            await self._async_lancer(self._debut)
             return
         self._desabonnements.append(async_at_started(self._hass, self._async_ha_demarre))
         self._desabonnements.append(
@@ -261,6 +265,8 @@ class Centrale:
             if (horodatage := horodatage_event(state)) is not None:
                 self._horodatages[entite] = horodatage
         effets = self._machine.demarrer(maintenant, etats, fin=fin)
+        if fin <= maintenant:
+            effets += self._machine.tic(maintenant)  # réévaluation tout de suite
         if self._entites:
             self._desabonnements.append(
                 async_track_state_change_event(
@@ -278,7 +284,7 @@ class Centrale:
         self._desabonnements.clear()
         self._piles.arreter()
         self._annuler_minuterie()
-        self._sirenes.arreter()
+        await self._sirenes.async_arreter()
         async with self._verrou:  # attend la fin d'un appel en cours
             await self._stockage.async_ecrire_maintenant(self._instantane())
             await self._journal.async_ecrire_maintenant()
@@ -334,7 +340,7 @@ class Centrale:
             effets = self._machine.armer(
                 mode, self._maintenant(), par=par, forcer=forcer, sans_delai=sans_delai
             )
-            await self._appliquer(effets)
+            self._appliquer(effets)
             for effet in effets:
                 if isinstance(effet, Evenement) and effet.nom == EV_FAILED_TO_ARM:
                     self._refuser(effet.donnees["raison"], effet.donnees["capteurs"])
@@ -351,7 +357,7 @@ class Centrale:
             if self._arretee:
                 return False
             if sans_code_par is not None:
-                await self._appliquer(
+                self._appliquer(
                     self._machine.desarmer(self._maintenant(), par=sans_code_par)
                 )
                 return True
@@ -371,7 +377,7 @@ class Centrale:
                     J_CODE, f"Arrêt refusé : {personne.nom} n'a que la marche", par=personne.nom
                 )
                 return False
-            await self._appliquer(
+            self._appliquer(
                 self._machine.desarmer(
                     self._maintenant(), par=personne.nom, contrainte=resultat.contrainte
                 )
@@ -395,7 +401,7 @@ class Centrale:
                 f"{capteur.nom} exclu" if exclure else f"{capteur.nom} réintégré",
                 capteur=ident,
             )
-            await self._appliquer(self._machine.exclure(ident, exclure, self._maintenant()))
+            self._appliquer(self._machine.exclure(ident, exclure, self._maintenant()))
 
     async def async_essai_sirene(self) -> bool:
         """Essai de 2 s ; refusé pendant une vraie sirène (elle serait coupée)."""
@@ -406,7 +412,7 @@ class Centrale:
                 self._journaliser(J_SIRENE, "Essai de sirène refusé : sirène en cours")
                 return False
             self._journaliser(J_SIRENE, f"Essai de sirène ({DUREE_ESSAI} s)")
-            await self._sirenes.async_essai()
+            self._sirenes.essai()
             return True
 
     async def _async_verifier(self, code: str, source: str) -> Resultat | None:
@@ -502,7 +508,7 @@ class Centrale:
         entite = event.data["entity_id"]
         nouveau = event.data["new_state"]
         idents = [i for i, e in self._entites.items() if e == entite]
-        detection = impulsion(nouveau, self._horodatages.get(entite))
+        detection = impulsion(nouveau, self._horodatages.get(entite), apres=self._debut)
         if (horodatage := horodatage_event(nouveau)) is not None:
             self._horodatages[entite] = horodatage
         etat = normaliser(nouveau)
@@ -534,7 +540,7 @@ class Centrale:
                 if not self._demarree and not self._arretee:
                     if fin is None:
                         fin = self._debut + STABILISATION_MAX
-                    await self._appliquer(self._lancer(fin))
+                    self._appliquer(self._lancer(fin))
                 yield
             finally:
                 if not self._arretee:
@@ -546,19 +552,20 @@ class Centrale:
         async with self._section():
             if self._arretee:
                 return
-            await self._appliquer(action(self._maintenant()))
+            self._appliquer(action(self._maintenant()))
 
-    async def _appliquer(self, effets: list[Effet]) -> None:
-        """Événements (journal, bus) puis sirènes, dans l'ordre des effets."""
+    def _appliquer(self, effets: list[Effet]) -> None:
+        """Événements (journal, bus), puis sirènes en tâche suivie, hors verrou :
+        la centrale n'attend jamais une sirène."""
         for effet in effets:
             if isinstance(effet, Evenement):
                 self._publier(effet)
         for effet in effets:
             if isinstance(effet, Sirene):
                 if effet.marche:
-                    await self._sirenes.async_marche(effet.duree)
+                    self._sirenes.marche(effet.duree)
                 else:
-                    await self._sirenes.async_arret()
+                    self._sirenes.arret()
 
     def _publier(self, evenement: Evenement) -> None:
         donnees = evenement.donnees
@@ -679,8 +686,11 @@ class Centrale:
             return
         echeance = self._machine.prochaine_echeance()
         if echeance is not None:
+            self._jeton += 1
             self._minuterie = async_track_point_in_utc_time(
-                self._hass, self._async_reveil, dt_util.utc_from_timestamp(echeance)
+                self._hass,
+                partial(self._async_reveil, self._jeton),
+                dt_util.utc_from_timestamp(echeance),
             )
 
     def _annuler_minuterie(self) -> None:
@@ -688,8 +698,9 @@ class Centrale:
             self._minuterie()
             self._minuterie = None
 
-    async def _async_reveil(self, instant: datetime) -> None:
-        self._minuterie = None
+    async def _async_reveil(self, jeton: int, instant: datetime) -> None:
+        if jeton == self._jeton:  # seulement si la minuterie en place est la sienne
+            self._minuterie = None
         # Au moins l'instant programmé : une horloge en retard ne reboucle pas.
         cible = instant.timestamp()
         await self._executer(lambda t: self._machine.tic(max(t, cible)))

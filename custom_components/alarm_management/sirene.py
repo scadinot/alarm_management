@@ -1,21 +1,24 @@
 """Pilotage des sirènes : entités ``siren.*`` ou ``switch.*`` (spec § 5.6)."""
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from datetime import datetime
 from typing import Any
 
 from homeassistant.components.siren import SirenEntityFeature
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_SUPPORTED_FEATURES
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback, split_entity_id
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 
 _LOGGER = logging.getLogger(__name__)
 
 DUREE_ESSAI = 2
+DELAI_APPEL = 10.0  # secondes au plus par appel de service
 MESSAGE_RODAGE = "Sirène inhibée (rodage)"
+
+_Appel = tuple[str, str, dict[str, Any]]
 
 
 class Sirenes:
@@ -23,8 +26,15 @@ class Sirenes:
 
     ``siren.*`` reçoit ``duration`` si l'entité le permet ; sinon (et pour
     ``switch.*``) l'arrêt est programmé ici. Chaque mise en marche remplace la
-    précédente : l'arrêt programmé en cours est annulé. En rodage, aucun appel :
-    une mise en marche est seulement inscrite au journal (« sirène inhibée »).
+    précédente : l'arrêt programmé en cours est annulé, et un compteur de
+    génération empêche un arrêt programmé déjà parti de couper une sirène
+    rallumée entre-temps. Les commandes s'exécutent dans l'ordre (verrou
+    propre aux sirènes) ; les appels d'une commande partent en parallèle,
+    chacun borné à 10 s, une erreur n'arrêtant que l'entité concernée.
+
+    ``marche``, ``arret`` et ``essai`` lancent la commande en tâche suivie
+    (annulée au déchargement) : la centrale n'attend jamais une sirène. En
+    rodage, aucun appel : une mise en marche est seulement inscrite au journal.
     """
 
     def __init__(
@@ -39,51 +49,95 @@ class Sirenes:
         self._entites = list(entites)
         self._rodage = rodage
         self._journaliser = journaliser
+        self._verrou = asyncio.Lock()
+        self._generation = 0
         self._arret_programme: CALLBACK_TYPE | None = None
+        self._essai_en_cours = False
+        self._taches: set[asyncio.Task[None]] = set()
 
-    async def async_marche(self, duree: int | None) -> None:
+    # ------------------------------------------------ commandes en tâche suivie
+
+    @callback
+    def marche(self, duree: int | None) -> None:
+        self._lancer(self.async_marche(duree))
+
+    @callback
+    def arret(self) -> None:
+        self._lancer(self.async_arret())
+
+    @callback
+    def essai(self) -> None:
+        self._lancer(self.async_essai())
+
+    def _lancer(self, commande: Coroutine[Any, Any, None]) -> None:
+        tache = self._hass.async_create_task(commande, "alarm_management sirène")
+        self._taches.add(tache)
+        tache.add_done_callback(self._taches.discard)
+
+    # -------------------------------------------------------------- commandes
+
+    async def async_marche(self, duree: int | None, *, essai: bool = False) -> None:
         """Met en marche, pour ``duree`` secondes si elle est donnée."""
-        self._annuler_arret()
-        if self._rodage:
-            if self._journaliser is not None:
-                self._journaliser(MESSAGE_RODAGE)
-            return
-        a_couper: list[str] = []
-        for entite in self._entites:
-            domaine = split_entity_id(entite)[0]
-            donnees: dict[str, Any] = {ATTR_ENTITY_ID: entite}
-            if domaine == "siren" and duree is not None and self._avec_duree(entite):
-                donnees["duration"] = duree
-            else:
-                a_couper.append(entite)
-            await self._appeler(domaine, "turn_on", donnees)
-        if duree is not None and a_couper:
+        async with self._verrou:
+            self._generation += 1
+            self._annuler_arret()
+            self._essai_en_cours = False
+            if self._rodage:
+                if self._journaliser is not None:
+                    self._journaliser(MESSAGE_RODAGE)
+                return
+            appels: list[_Appel] = []
+            a_couper: list[str] = []
+            for entite in self._entites:
+                domaine = split_entity_id(entite)[0]
+                donnees: dict[str, Any] = {ATTR_ENTITY_ID: entite}
+                if domaine == "siren" and duree is not None and self._avec_duree(entite):
+                    donnees["duration"] = duree
+                else:
+                    a_couper.append(entite)
+                appels.append((domaine, "turn_on", donnees))
+            await self._appeler_tous(appels)
+            self._essai_en_cours = essai
+            if duree is not None and a_couper:
+                generation = self._generation
 
-            async def _couper(_maintenant: datetime) -> None:
-                self._arret_programme = None
-                for entite in a_couper:
-                    await self._appeler(
-                        split_entity_id(entite)[0], "turn_off", {ATTR_ENTITY_ID: entite}
-                    )
+                async def _couper(_maintenant: datetime) -> None:
+                    async with self._verrou:
+                        if generation != self._generation:
+                            return  # une commande plus récente a pris la main
+                        self._arret_programme = None
+                        self._essai_en_cours = False
+                        await self._appeler_tous(_arrets(a_couper))
 
-            self._arret_programme = async_call_later(self._hass, duree, _couper)
+                self._arret_programme = async_call_later(self._hass, duree, _couper)
 
     async def async_arret(self) -> None:
         """Coupe toutes les sirènes (sans effet indésirable si elles le sont déjà)."""
-        self._annuler_arret()
-        if self._rodage:
-            return
-        for entite in self._entites:
-            await self._appeler(split_entity_id(entite)[0], "turn_off", {ATTR_ENTITY_ID: entite})
+        async with self._verrou:
+            self._generation += 1
+            self._annuler_arret()
+            self._essai_en_cours = False
+            if not self._rodage:
+                await self._appeler_tous(_arrets(self._entites))
 
     async def async_essai(self) -> None:
         """Essai de sirène : 2 secondes."""
-        await self.async_marche(DUREE_ESSAI)
+        await self.async_marche(DUREE_ESSAI, essai=True)
 
-    @callback
-    def arreter(self) -> None:
-        """Déchargement : annule l'arrêt programmé (les sirènes restent en l'état)."""
+    async def async_arreter(self) -> None:
+        """Déchargement : commandes en cours annulées, arrêt programmé annulé ;
+        un essai en cours est coupé (une vraie sirène reste en l'état)."""
+        self._generation += 1
         self._annuler_arret()
+        taches = list(self._taches)
+        for tache in taches:
+            tache.cancel()
+        await asyncio.gather(*taches, return_exceptions=True)
+        if self._essai_en_cours and not self._rodage:
+            self._essai_en_cours = False
+            await self._appeler_tous(_arrets(self._entites))
+
+    # ----------------------------------------------------------------- outils
 
     def _annuler_arret(self) -> None:
         if self._arret_programme is not None:
@@ -97,11 +151,23 @@ class Sirenes:
         fonctions = state.attributes.get(ATTR_SUPPORTED_FEATURES, 0) or 0
         return bool(fonctions & SirenEntityFeature.DURATION)
 
+    async def _appeler_tous(self, appels: list[_Appel]) -> None:
+        await asyncio.gather(*(self._appeler(*appel) for appel in appels))
+
     async def _appeler(self, domaine: str, service: str, donnees: dict[str, Any]) -> None:
-        """Appel de service ; un échec est tracé sans interrompre la centrale."""
+        """Appel de service borné ; un échec est tracé sans toucher aux autres."""
         try:
-            await self._hass.services.async_call(domaine, service, donnees, blocking=True)
-        except HomeAssistantError as err:
+            async with asyncio.timeout(DELAI_APPEL):
+                await self._hass.services.async_call(domaine, service, donnees, blocking=True)
+        except TimeoutError:
+            _LOGGER.warning(
+                "Sirène %s : %s.%s sans réponse après %s s",
+                donnees[ATTR_ENTITY_ID],
+                domaine,
+                service,
+                DELAI_APPEL,
+            )
+        except Exception as err:  # noqa: BLE001 - une sirène ne bloque pas les autres
             _LOGGER.warning(
                 "Sirène %s : %s.%s en échec (%s)",
                 donnees[ATTR_ENTITY_ID],
@@ -109,3 +175,7 @@ class Sirenes:
                 service,
                 err,
             )
+
+
+def _arrets(entites: Sequence[str]) -> list[_Appel]:
+    return [(split_entity_id(e)[0], "turn_off", {ATTR_ENTITY_ID: e}) for e in entites]

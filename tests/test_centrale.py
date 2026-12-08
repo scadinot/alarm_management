@@ -1,8 +1,10 @@
 """Tests de la centrale : liaison HA, capteurs, sirène, piles, redémarrage, rodage."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
+from datetime import timedelta
 from types import MappingProxyType
 
 import pytest
@@ -11,6 +13,7 @@ from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, MATCH_ALL
 from homeassistant.core import CoreState, HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_capture_events,
@@ -444,12 +447,9 @@ async def test_redemarrage_porte_ouverte_declenche(hass, freezer):
     assert await hass.config_entries.async_setup(entree.entry_id)
     await hass.async_block_till_done()
     centrale = entree.runtime_data
-    assert centrale.machine.etat is Etat.ABSENT
-    await avancer(hass, freezer, 29)
-    assert centrale.machine.etat is Etat.ABSENT  # stabilisation : rien n'est décidé
-    await avancer(hass, freezer, 2)
+    # HA déjà en route (rechargement) : réévaluation immédiate, sans stabilisation.
     assert centrale.machine.etat is Etat.EN_ATTENTE
-    await avancer(hass, freezer, 30)
+    await avancer(hass, freezer, 31)
     assert centrale.machine.etat is Etat.DECLENCHEE
     assert appels(services) == [("siren.turn_on", {"entity_id": SIRENE, "duration": 180})]
 
@@ -639,7 +639,7 @@ async def test_sirene_nouvelle_duree_remplace_l_arret_programme(hass, freezer):
     await hass.async_block_till_done()
     assert compter(services, "switch.turn_off") == 3
     assert compter(services, "switch.turn_on") == 2
-    sirenes.arreter()
+    await sirenes.async_arreter()
 
 
 async def test_sirene_en_echec_n_empeche_pas_la_suite(hass, freezer):
@@ -796,3 +796,127 @@ async def test_contrainte_arrete_meme_sans_droit_d_arret(hass, freezer):
     masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
     assert len(masquees) == 1 and masquees[0].alerte
     assert all(not e.masque for e in centrale.journal.lire())
+
+
+# --- Tour de correction 1 (Ruling 20) --------------------------------------------
+
+
+async def test_rechargement_en_marche_ouverture_breve_non_perdue(hass, freezer):
+    hass.states.async_set(PORTE, "off")
+    entree = await installer(hass, capteur("porte", PORTE))
+    await stabiliser(hass, freezer)
+    assert await entree.runtime_data.async_armer(
+        Mode.ABSENT, code=None, source="panneau", sans_delai=True
+    )
+    hass.config_entries.async_update_entry(entree, options={**entree.options, "seuil_pile": 25})
+    await hass.async_block_till_done()
+    centrale = entree.runtime_data
+    assert centrale.machine.etat is Etat.ABSENT
+    hass.states.async_set(PORTE, "on")
+    hass.states.async_set(PORTE, "off")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.EN_ATTENTE
+
+
+async def test_entite_event_revenue_avec_un_ancien_horodatage(hass, freezer):
+    bouton = "event.detecteur_salon"
+    hass.states.async_set(bouton, "unavailable")
+    entree = await installer(hass, capteur("detecteur", bouton, "fenetre"))
+    centrale = entree.runtime_data
+    await stabiliser(hass, freezer)
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    ancien = (dt_util.utcnow() - timedelta(hours=3)).isoformat()
+    hass.states.async_set(bouton, ancien, {"event_type": "alarme"})
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.NUIT  # horodatage restauré, pas une détection
+    await avancer(hass, freezer, 5)
+    hass.states.async_set(bouton, dt_util.utcnow().isoformat(), {"event_type": "alarme"})
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.DECLENCHEE
+
+
+async def test_sirene_en_erreur_n_empeche_pas_les_autres(hass, freezer):
+    allumees = []
+
+    async def turn_on(call):
+        if call.data["entity_id"] == "siren.cassee":
+            raise ValueError("panne")
+        allumees.append(call.data["entity_id"])
+
+    hass.services.async_register("siren", "turn_on", turn_on)
+    sirenes = Sirenes(hass, ["siren.cassee", SIRENE], False)
+    await sirenes.async_marche(None)
+    assert allumees == [SIRENE]
+    await sirenes.async_arreter()
+
+
+async def test_sirene_lente_ne_bloque_pas_l_arret(hass, freezer):
+    relache = asyncio.Event()
+    appels_vus = []
+
+    async def turn_on(call):
+        appels_vus.append("on")
+        await relache.wait()
+
+    async def turn_off(call):
+        appels_vus.append("off")
+
+    hass.services.async_register("siren", "turn_on", turn_on)
+    hass.services.async_register("siren", "turn_off", turn_off)
+    entree = await installer(
+        hass, personne("marie", "Marie", EMPREINTE_A), rodage=False, sirenes=[SIRENE]
+    )
+    centrale = entree.runtime_data
+    await stabiliser(hass, freezer)
+    await asyncio.wait_for(centrale.async_panique(par="test"), 5)
+    for _ in range(20):  # la sirène démarre en tâche suivie
+        await asyncio.sleep(0)
+    assert appels_vus == ["on"]  # et reste bloquée
+    assert await asyncio.wait_for(
+        centrale.async_desarmer(code=CODE_A, source="panneau"), 5
+    )
+    assert centrale.machine.etat is Etat.ARRETEE
+    relache.set()
+    await hass.async_block_till_done()
+    assert appels_vus == ["on", "off"]
+
+
+async def test_nouvelle_marche_pendant_l_arret_programme_reste_allumee(hass, freezer):
+    relache = asyncio.Event()
+    appels_vus = []
+
+    async def turn_on(call):
+        appels_vus.append("on")
+
+    async def turn_off(call):
+        await relache.wait()
+        appels_vus.append("off")
+
+    hass.services.async_register("switch", "turn_on", turn_on)
+    hass.services.async_register("switch", "turn_off", turn_off)
+    sirenes = Sirenes(hass, ["switch.sirene_garage"], False)
+    await sirenes.async_marche(2)
+    freezer.tick(2.5)
+    async_fire_time_changed(hass)
+    for _ in range(5):
+        await asyncio.sleep(0)  # l'arrêt programmé est en cours
+    sirenes.marche(60)
+    relache.set()
+    await hass.async_block_till_done()
+    assert appels_vus == ["on", "off", "on"]
+    await avancer(hass, freezer, 10)
+    assert appels_vus == ["on", "off", "on"]
+    await sirenes.async_arreter()
+
+
+async def test_dechargement_coupe_un_essai_en_cours(hass, freezer):
+    hass.states.async_set("switch.sirene_garage", "off")
+    services = services_sirene(hass)
+    entree = await installer(hass, rodage=False, sirenes=["switch.sirene_garage"])
+    assert await entree.runtime_data.async_essai_sirene()
+    await hass.async_block_till_done()
+    await hass.config_entries.async_unload(entree.entry_id)
+    assert appels(services) == [
+        ("switch.turn_on", {"entity_id": "switch.sirene_garage"}),
+        ("switch.turn_off", {"entity_id": "switch.sirene_garage"}),
+    ]
