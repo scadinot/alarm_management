@@ -391,6 +391,122 @@ async def test_clavier_retour_vacances_comme_absent(hass, freezer):
     assert evenements == [] and retour.total() == 2
 
 
+FENETRE = "binary_sensor.fenetre_cuisine"
+
+
+def fenetre() -> dict:
+    """Capteur fenêtre (sans délai de sortie : ouverte, elle empêche la marche)."""
+    return {
+        "data": {
+            "entite": FENETRE,
+            "type": "fenetre",
+            "modes": ["armed_away", "armed_night", "armed_vacation"],
+            "delai_sortie": False,
+            "delai_entree": False,
+            "delai_entree_propre": None,
+            "toujours_actif": False,
+            "ouvert_permis": False,
+            "marche_fermeture": False,
+            "exclusion_auto": [],
+            "si_injoignable": False,
+            "groupe": None,
+            "entite_pile": None,
+            "incendie": False,
+        },
+        "subentry_id": "fenetre",
+        "subentry_type": "capteur",
+        "title": "Fenêtre cuisine",
+        "unique_id": None,
+    }
+
+
+async def installer_retour(hass, *autres) -> tuple[MockConfigEntry, Retour]:
+    retour = Retour(hass)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE), *autres
+    )
+    assert retour.appels() == [("alarm_disarm", {"entity_id": PANNEAU_ZHA, "code": MAITRE})]
+    return entree, retour
+
+
+async def test_clavier_arret_pendant_delai_resynchronise(hass, freezer):
+    """ZHA s'est mis en marche localement : l'arrêt pendant le délai lui est renvoyé."""
+    entree, retour = await installer_retour(hass)
+    await touche(hass, "Arm_All_Zones", CODE_A)
+    assert entree.runtime_data.machine.etat is Etat.MISE_EN_MARCHE
+    await avancer(hass, freezer, 10)
+    await touche(hass, "Disarm", CODE_A)
+    assert entree.runtime_data.machine.etat is Etat.ARRETEE
+    assert retour.nombre("alarm_disarm") == 2 and retour.total() == 2
+
+
+async def test_clavier_marche_refusee_resynchronise(hass, freezer):
+    hass.states.async_set(FENETRE, "on")
+    entree, retour = await installer_retour(hass, fenetre())
+    await avancer(hass, freezer, 10)
+    await touche(hass, "Arm_All_Zones", CODE_A)
+    assert entree.runtime_data.machine.etat is Etat.ARRETEE
+    assert retour.nombre("alarm_disarm") == 2 and retour.total() == 2
+
+
+async def test_clavier_refus_local_resynchronise(hass, freezer):
+    """Mode inconnu ou code absent : refus sans la centrale, état courant renvoyé."""
+    entree, retour = await installer_retour(hass)
+    assert await entree.runtime_data.async_armer(Mode.NUIT, code=None, source="panneau")
+    await hass.async_block_till_done()
+    assert retour.nombre("alarm_arm_night") == 1
+    await avancer(hass, freezer, 10)
+    await touche(hass, "Arm_Mystere", CODE_A)
+    assert retour.nombre("alarm_arm_night") == 2
+    await avancer(hass, freezer, 10)
+    await touche(hass, "Disarm")
+    assert retour.nombre("alarm_arm_night") == 3
+    assert entree.runtime_data.machine.etat is Etat.NUIT
+
+
+async def test_clavier_echo_sans_code_maitre_sans_boucle(hass, freezer):
+    """Un écho qui reviendrait sans le code maître ne relance pas de renvoi."""
+    entree, retour = await installer_retour(hass)
+    await avancer(hass, freezer, 10)
+    await touche(hass, "Arm_Mystere", CODE_A)  # renvoi de « disarmed »
+    assert retour.total() == 2
+    await touche(hass, "Disarm")  # écho sans code
+    assert retour.total() == 2
+    assert sum("code absent" in m for m in messages(entree)) == 1
+
+
+async def test_clavier_vraie_panique_apres_changement_non_avalee(hass, freezer):
+    """L'écho « panic » attendu après un renvoi triggered est purgé au changement d'état."""
+    entree, retour = await installer_retour(hass)
+    centrale = entree.runtime_data
+    await centrale.async_panique(par="panneau")
+    await hass.async_block_till_done()
+    assert retour.nombre("alarm_trigger") == 1
+    assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+    await hass.async_block_till_done()
+    await zha(hass, IEEE_CLAVIER, "panic")  # dans les 5 s : vraie panique
+    assert centrale.machine.etat is Etat.DECLENCHEE
+    assert centrale.machine.par == "Clavier entrée"
+
+
+async def test_clavier_retour_exception_attrapee(hass, freezer, caplog):
+    """Un service qui lève autre chose qu'une HomeAssistantError : trace sans code."""
+
+    async def planter(call):
+        raise RuntimeError("panne")
+
+    for service in SERVICES_RETOUR:
+        hass.services.async_register("alarm_control_panel", service, planter)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    )
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+    assert entree.runtime_data.machine.etat is Etat.NUIT
+    assert "Retour d'état vers le clavier Clavier entrée impossible" in traces(caplog)
+    assert "Error doing job" not in caplog.text
+    assert MAITRE not in caplog.text and CODE_A not in caplog.text
+
+
 async def test_clavier_sans_code_maitre_aucun_retour(hass, freezer):
     retour = Retour(hass)
     await installer(hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, ""))

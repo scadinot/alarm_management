@@ -203,6 +203,7 @@ class Centrale:
             [s for s in entry.subentries.values() if s.subentry_type == SOUS_ENTREE_TELECOMMANDE],
             # L'option en cours fait foi pour suivre l'ancienne centrale (spec § 6).
             lambda: bool(entry.options.get(CONF_RODAGE, False)),
+            entry=entry,
         )
         self._verrou = asyncio.Lock()
         self._debut = 0.0

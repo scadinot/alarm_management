@@ -7,6 +7,8 @@
   renseignés, chaque nouvel état stable de la centrale est renvoyé au panneau.
   ZHA republie ce renvoi comme une commande du clavier portant le code maître :
   cet écho attendu est reconnu et ignoré (pas de boucle, pas de code faux).
+  ZHA traitant aussi chaque trame du clavier, toute trame qui n'est pas un
+  écho est suivie d'un renvoi de l'état courant, refus compris.
 - **Télécommande** : bouton d'une entité ``event`` (nouvel horodatage) ou
   commande ``zha_event`` d'un appareil. Marche sans code ; arrêt seulement avec
   « arrêt autorisé » ; panique toujours.
@@ -18,10 +20,10 @@ Aucun code n'est écrit : ni au journal, ni dans les traces.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.config_entries import ConfigSubentry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import (
     CALLBACK_TYPE,
     Event,
@@ -29,7 +31,6 @@ from homeassistant.core import (
     HomeAssistant,
     callback,
 )
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
@@ -98,8 +99,11 @@ class Commandes:
         claviers: Sequence[ConfigSubentry],
         telecommandes: Sequence[ConfigSubentry],
         rodage: Callable[[], bool],
+        *,
+        entry: ConfigEntry,
     ) -> None:
         self._hass = hass
+        self._entry = entry
         self._centrale = centrale
         self._claviers = {
             ieee: sous
@@ -113,6 +117,7 @@ class Commandes:
         self._horodatages: dict[str, str] = {}  # dernier horodatage des entités event
         self._envoye: dict[str, Etat] = {}  # dernier état renvoyé, par clavier
         self._echos: dict[str, list[tuple[str, float]]] = {}  # échos attendus, par clavier
+        self._etat_vu: Etat | None = None  # dernier état notifié par la centrale
 
     # ------------------------------------------------------ démarrage, arrêt
 
@@ -191,49 +196,70 @@ class Commandes:
     def _commande_clavier(
         self, ieee: str, clavier: ConfigSubentry, commande: Any, args: dict[str, Any]
     ) -> None:
-        nom = clavier.title
-        source = f"{SOURCE_CLAVIER}{ieee}"
+        """Trame du clavier ; hors écho, l'état courant lui est renvoyé ensuite.
+
+        ZHA traite aussi la trame de son côté (il peut s'être mis en marche
+        localement) : après la commande, acceptée ou refusée, le clavier est
+        resynchronisé sur la centrale.
+        """
         brut = args.get("code")
         code = None if brut is None else str(brut)  # chaîne : zéros initiaux gardés
         if commande in COMMANDES_PANIQUE:
-            if self._echo(ieee, str(commande), None, clavier):
-                return
-            self._lancer(self._centrale.async_panique(par=nom), nom)
+            cle = str(commande)
+        elif commande == COMMANDE_ARM:
+            cle = f"{COMMANDE_ARM}:{args.get('arm_mode_description')}"
+        else:
             return
-        if commande != COMMANDE_ARM:
-            return
-        description = args.get("arm_mode_description")
-        if self._echo(ieee, f"{COMMANDE_ARM}:{description}", code, clavier):
-            return
+        echo = self._echo_attendu(ieee, cle)
+        if echo and (commande != COMMANDE_ARM or code == clavier.data.get(CONF_CODE_MAITRE_ZHA)):
+            return  # notre propre renvoi, republié par ZHA
+        action = self._action_clavier(ieee, clavier, commande, args.get("arm_mode_description"), code)
+        # Une trame qui ressemble à l'écho attendu (sans le code maître) est
+        # traitée, sans nouveau renvoi : jamais de boucle.
+        self._lancer(self._async_clavier(ieee, action, resynchroniser=not echo), clavier.title)
+
+    def _action_clavier(
+        self,
+        ieee: str,
+        clavier: ConfigSubentry,
+        commande: Any,
+        description: Any,
+        code: str | None,
+    ) -> Coroutine[Any, Any, Any] | None:
+        """Commande de la centrale à lancer ; ``None`` si refusée sur place (journal)."""
+        nom = clavier.title
+        source = f"{SOURCE_CLAVIER}{ieee}"
+        if commande in COMMANDES_PANIQUE:
+            return self._centrale.async_panique(par=nom)
         if description == DESARMER:
             if not code:
                 self._journaliser(f"Arrêt refusé au clavier {nom} : code absent", nom, code=True)
-                return
-            self._lancer(self._centrale.async_desarmer(code=code, source=source), nom)
-            return
+                return None
+            return self._centrale.async_desarmer(code=code, source=source)
         mode = MODES_CLAVIER.get(description) if isinstance(description, str) else None
         if mode is None:
             self._journaliser(
                 f"Commande du clavier {nom} ignorée : mode de clavier inconnu", nom
             )
-            return
-        self._lancer(
-            self._centrale.async_armer(mode, code=code or None, source=source), nom
-        )
+            return None
+        return self._centrale.async_armer(mode, code=code or None, source=source)
 
-    def _echo(
-        self, ieee: str, cle: str, code: str | None, clavier: ConfigSubentry
-    ) -> bool:
-        """Vrai (et consommé) si la commande est l'écho d'un renvoi d'état récent.
+    async def _async_clavier(
+        self, ieee: str, action: Coroutine[Any, Any, Any] | None, *, resynchroniser: bool
+    ) -> None:
+        if resynchroniser:
+            self._envoye.pop(ieee, None)  # le prochain état stable sera renvoyé
+        if action is not None:
+            await action
+        if resynchroniser and ieee not in self._envoye:
+            # Rien de renvoyé pendant la commande (refus, aucun changement) : maintenant.
+            self._renvoyer(self._etat_courant(), [ieee])
 
-        Un écho de mise en marche ou d'arrêt porte le code maître : un code
-        saisi par une personne n'est jamais pris pour un écho.
-        """
+    def _echo_attendu(self, ieee: str, cle: str) -> bool:
+        """Vrai (et consommé) si ``cle`` est l'écho attendu d'un renvoi récent."""
         maintenant = dt_util.utcnow().timestamp()
         attendus = [(c, fin) for c, fin in self._echos.get(ieee, []) if fin >= maintenant]
         self._echos[ieee] = attendus
-        if cle.startswith(f"{COMMANDE_ARM}:") and code != clavier.data.get(CONF_CODE_MAITRE_ZHA):
-            return False
         for i, (attendu, _fin) in enumerate(attendus):
             if attendu == cle:
                 del attendus[i]
@@ -278,21 +304,35 @@ class Commandes:
     def _retour(clavier: ConfigSubentry) -> bool:
         return bool(clavier.data.get(CONF_ENTITE_ZHA) and clavier.data.get(CONF_CODE_MAITRE_ZHA))
 
+    def _etat_courant(self) -> Etat:
+        return Etat(self._centrale.etat_public()["etat"])
+
     @callback
     def _etat_change(self) -> None:
         """Appelé par la centrale (sous son verrou) : jamais d'attente ici."""
-        etat = Etat(self._centrale.etat_public()["etat"])
+        etat = self._etat_courant()
+        if etat is not self._etat_vu:
+            # Changement d'état : les échos encore attendus sont périmés (une
+            # vraie panique au clavier ne doit pas être prise pour un écho).
+            self._etat_vu = etat
+            self._echos.clear()
+        self._renvoyer(etat, list(self._claviers))
+
+    @callback
+    def _renvoyer(self, etat: Etat, ieees: list[str]) -> None:
+        """Renvoie ``etat`` aux claviers qui ne l'ont pas déjà reçu."""
         if (retour := RETOURS.get(etat)) is None:
             return  # mise en marche, délai d'entrée : rien n'est renvoyé
         service, echo = retour
         fin = dt_util.utcnow().timestamp() + DUREE_ECHO
-        for ieee, clavier in self._claviers.items():
+        for ieee in ieees:
+            clavier = self._claviers[ieee]
             if not self._retour(clavier) or self._envoye.get(ieee) is etat:
                 continue
             self._envoye[ieee] = etat
             self._echos.setdefault(ieee, []).append((echo, fin))
-            self._hass.async_create_task(
-                self._async_renvoyer(clavier, service), f"{DOMAIN} retour clavier"
+            self._entry.async_create_task(
+                self._hass, self._async_renvoyer(clavier, service), f"{DOMAIN} retour clavier"
             )
 
     async def _async_renvoyer(self, clavier: ConfigSubentry, service: str) -> None:
@@ -306,7 +346,7 @@ class Commandes:
                 },
                 blocking=True,
             )
-        except HomeAssistantError as err:
+        except Exception as err:  # noqa: BLE001 - le retour ne bloque jamais la centrale
             # Ni code ni données de l'appel dans la trace.
             _LOGGER.warning(
                 "Retour d'état vers le clavier %s impossible (%s, %s)",
@@ -317,8 +357,8 @@ class Commandes:
 
     # ------------------------------------------------------------- outils
 
-    def _lancer(self, commande: Any, nom: str) -> None:
-        self._hass.async_create_task(commande, f"{DOMAIN} commande {nom}")
+    def _lancer(self, commande: Coroutine[Any, Any, Any], nom: str) -> None:
+        self._entry.async_create_task(self._hass, commande, f"{DOMAIN} commande {nom}")
 
     def _journaliser(self, message: str, par: str, *, code: bool = False) -> None:
         """Refus noté au journal, sans autre effet (jamais de code dans ``message``)."""
