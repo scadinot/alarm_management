@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import (
     CALLBACK_TYPE,
@@ -119,6 +120,12 @@ REFUS_CODE_REQUIS = "code_requis"
 NOMS_MODES = {Mode.ABSENT: "Absent", Mode.NUIT: "Nuit", Mode.VACANCES: "Vacances"}
 
 _ERREURS_RESTAURATION = (AssertionError, AttributeError, KeyError, TypeError, ValueError)
+
+NOTIFICATION_RESTAURATION = f"{DOMAIN}_restauration"
+MESSAGE_RESTAURATION = (
+    "L'état enregistré de l'alarme est illisible : la centrale a été remise à "
+    "l'arrêt. Vérifiez son état et remettez-la en marche si besoin."
+)
 
 
 def message_code_faux(source: str) -> str:
@@ -327,6 +334,12 @@ class Centrale:
             except _ERREURS_RESTAURATION:
                 self._machine = Machine(self._reglages, self._capteurs)
                 self._signaler_restauration("état illisible, centrale remise à l'arrêt")
+                persistent_notification.async_create(
+                    self._hass,
+                    MESSAGE_RESTAURATION,
+                    title="Alarme",
+                    notification_id=NOTIFICATION_RESTAURATION,
+                )
         self._piles.restaurer(donnees.get("piles"))
 
     def _signaler_restauration(self, message: str) -> None:
@@ -592,10 +605,18 @@ class Centrale:
 
     def _appliquer(self, effets: list[Effet]) -> None:
         """Événements (journal, bus), puis sirènes en tâche suivie, hors verrou :
-        la centrale n'attend jamais une sirène."""
+        la centrale n'attend jamais une sirène. Une publication en échec
+        n'empêche ni les autres ni les sirènes ; sa trace ne nomme pas
+        l'événement et n'a pas de pile d'appels (une contrainte n'y paraît pas)."""
         for effet in effets:
             if isinstance(effet, Evenement):
-                self._publier(effet)
+                try:
+                    self._publier(effet)
+                except Exception as err:  # noqa: BLE001 - la sirène passe avant tout
+                    _LOGGER.error(
+                        "Publication d'un événement de la centrale en échec (%s)",
+                        type(err).__name__,
+                    )
         for effet in effets:
             if isinstance(effet, Sirene):
                 if effet.marche:

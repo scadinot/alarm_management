@@ -534,6 +534,24 @@ async def test_restauration_illisible_machine_neuve(hass, freezer, caplog, hass_
     assert "etat_inconnu_xyz" not in traces(caplog)
 
 
+async def test_restauration_illisible_notification_persistante(hass, freezer, hass_storage):
+    """Ruling 32 : un état illisible au démarrage ouvre une notification."""
+    from homeassistant.components import persistent_notification
+
+    hass_storage[CLE_ETAT] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": CLE_ETAT,
+        "data": {"machine": {"etat": "etat_inconnu_xyz"}},
+    }
+    await installer(hass)
+    notifications = persistent_notification._async_get_or_create_notifications(hass)
+    alarme = [n for n in notifications.values() if n["title"] == "Alarme"]
+    assert len(alarme) == 1
+    assert "illisible" in alarme[0]["message"] and "arrêt" in alarme[0]["message"]
+    assert "etat_inconnu_xyz" not in alarme[0]["message"]
+
+
 async def test_premier_demarrage_silencieux(hass, freezer, caplog):
     entree = await installer(hass)
     assert entree.runtime_data.journal.lire() == []
@@ -918,6 +936,26 @@ async def test_sirene_sans_reponse_inscrite_au_journal(hass, monkeypatch):
     relache.set()
     await hass.async_block_till_done()
     await sirenes.async_arreter()
+
+
+async def test_publication_en_echec_n_empeche_pas_la_sirene(hass, freezer, caplog):
+    """Ruling 32 : une exception à la publication (journal, bus) n'empêche ni
+    la sirène ni le changement d'état ; la trace ne nomme pas l'événement."""
+    hass.states.async_set(SIRENE, "off", {"supported_features": AVEC_DUREE})
+    services = services_sirene(hass)
+    entree = await installer(hass, rodage=False, sirenes=[SIRENE])
+    centrale = entree.runtime_data
+    await stabiliser(hass, freezer)
+
+    def casse(_evenement):
+        raise RuntimeError("publication impossible")
+
+    centrale._publier = casse  # type: ignore[method-assign]
+    await centrale.async_panique(par="test")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.DECLENCHEE
+    assert appels(services) == [("siren.turn_on", {"entity_id": SIRENE, "duration": 180})]
+    assert "Publication" in traces(caplog) and "panic" not in traces(caplog)
 
 
 async def test_sirene_lente_ne_bloque_pas_l_arret(hass, freezer):
