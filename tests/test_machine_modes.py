@@ -59,7 +59,22 @@ def test_arret_depuis_tout_etat():
         preparer(m)
         eff = m.desarmer(10.0, par="Béatrice")
         assert m.etat is Etat.ARRETEE and m.par == "Béatrice"
-        assert any(e.nom == "disarmed" for e in eff)
+        assert any(isinstance(e, Evenement) and e.nom == "disarmed" for e in eff)
+
+
+def test_tout_arret_coupe_la_sirene_meme_deja_arretee():
+    """Ruling 32 : chaque arrêt accepté coupe la sirène (idempotent, Ruling 18c),
+    même depuis l'arrêt : un second arrêt recoupe une sirène restée allumée."""
+    m = Machine(R, {})
+    m.panique(0.0)
+    assert Sirene(False) in m.desarmer(1.0, par="Béatrice")
+    eff = m.desarmer(2.0, par="Béatrice")
+    assert eff[0] == Sirene(False) and [e.nom for e in eff[1:]] == ["disarmed"]
+    # Arrêt sans sirène en cours, normal ou sous contrainte : même coupure.
+    m.armer(Mode.NUIT, 3.0)
+    assert Sirene(False) in m.desarmer(4.0)
+    m.armer(Mode.NUIT, 5.0)
+    assert Sirene(False) in m.desarmer(6.0, contrainte=True)
 
 
 def test_panique_depuis_arret_revient_a_l_arret():

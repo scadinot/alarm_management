@@ -300,6 +300,25 @@ async def test_panique_et_passer_delai(hass, freezer):
     assert appels(services)[-1] == ("siren.turn_off", {"entity_id": SIRENE})
 
 
+async def test_second_arret_recoupe_la_sirene(hass, freezer):
+    """Ruling 32 : un second arrêt appelle de nouveau turn_off (sirène restée
+    allumée après un premier arrêt dont l'appel a échoué, par exemple)."""
+    hass.states.async_set(SIRENE, "off", {"supported_features": AVEC_DUREE})
+    services = services_sirene(hass)
+    entree = await installer(
+        hass, personne("marie", "Marie", EMPREINTE_A), rodage=False, sirenes=[SIRENE]
+    )
+    centrale = entree.runtime_data
+    await stabiliser(hass, freezer)
+    await centrale.async_panique(par="test")
+    assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert compter(services, "siren.turn_off") == 1
+    assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert compter(services, "siren.turn_off") == 2
+
+
 # --- Codes ----------------------------------------------------------------------
 
 

@@ -570,9 +570,10 @@ class Machine:
     ) -> list[Effet]:
         """Arrête depuis n'importe quel état ; ``contrainte`` ajoute l'événement duress.
 
-        Un arrêt coupe toute sirène en cours, incendie compris.
+        Tout arrêt coupe la sirène, incendie compris, même sans cause en cours
+        (``Sirene(False)`` est idempotent) : un second arrêt recoupe une sirène
+        restée allumée.
         """
-        sirene_en_cours = self.sirene_en_cours
         self.etat = Etat.ARRETEE
         self.mode = None
         self.echeance = None
@@ -585,10 +586,7 @@ class Machine:
         self._permis = set()
         self._pendant_panique = set()
         self._groupes = {}
-        effets: list[Effet] = []
-        if sirene_en_cours:
-            effets.append(Sirene(False))
-        effets.append(Evenement(EV_DISARMED, {"par": par}))
+        effets: list[Effet] = [Sirene(False), Evenement(EV_DISARMED, {"par": par})]
         if contrainte:
             effets.append(Evenement(EV_DURESS, {"par": par}))
         return effets

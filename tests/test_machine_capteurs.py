@@ -303,7 +303,8 @@ def test_arret_pendant_l_attente():
     m.armer(Mode.ABSENT, 0.0, sans_delai=True)
     m.capteur("entree", O, 100.0)
     eff = m.desarmer(110.0, par="Stéphane")
-    assert m.etat is Etat.ARRETEE and Sirene(False) not in eff
+    # Ruling 32 : tout arrêt coupe la sirène, même sans sirène en cours.
+    assert m.etat is Etat.ARRETEE and Sirene(False) in eff
     assert m.prochaine_echeance() is None
 
 
