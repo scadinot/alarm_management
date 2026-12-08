@@ -109,3 +109,41 @@ def test_prochaine_echeance():
     assert m.prochaine_echeance() is None
     m.armer(Mode.ABSENT, 100.0)
     assert m.prochaine_echeance() == 160.0
+
+
+def test_armer_hors_arret_refuse_etat_incompatible():
+    m = Machine(R, {})
+    m.armer(Mode.NUIT, 0.0)
+    eff = m.armer(Mode.ABSENT, 1.0)
+    assert m.etat is Etat.NUIT
+    assert eff == [
+        Evenement(
+            "failed_to_arm",
+            {"mode": "armed_away", "raison": "etat_incompatible", "capteurs": []},
+        )
+    ]
+
+
+def test_duress_porte_l_auteur():
+    m = Machine(R, {})
+    m.armer(Mode.NUIT, 0.0)
+    eff = m.desarmer(5.0, par="Stéphane", contrainte=True)
+    assert Evenement("duress", {"par": "Stéphane"}) in eff
+
+
+def test_seconde_panique_ignoree():
+    m = Machine(R, {})
+    m.panique(0.0, par="clavier")
+    assert m.panique(10.0, par="panneau") == []
+    assert m.par == "clavier" and m.prochaine_echeance() == 180.0
+    m.tic(180.0)
+    assert m.etat is Etat.ARRETEE
+
+
+def test_panique_pendant_la_mise_en_marche_garde_l_auteur():
+    m = Machine(R, {})
+    m.armer(Mode.ABSENT, 0.0, par="A")
+    m.panique(10.0, par="B")
+    eff = m.tic(190.0)
+    armed = next(e for e in eff if isinstance(e, Evenement) and e.nom == "armed")
+    assert armed.donnees["par"] == "A" and m.par == "A"
