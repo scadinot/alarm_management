@@ -677,3 +677,70 @@ async def test_formulaires_serialisables(hass, entree):
             formulaire["data_schema"], custom_serializer=cv.custom_serializer
         )
         assert champs
+
+
+async def test_options_sirene_switch_acceptee(hass, entree):
+    """Spec § 5.6 : une sirène peut être une entité siren ou, à défaut, switch."""
+    entree.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entree.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            "modes": {},
+            "sirene": {"sirenes": ["siren.entree", "switch.sirene_garage"]},
+            "surveillance": {},
+            "automatismes": {},
+            "rodage": {},
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entree.options["sirenes"] == ["siren.entree", "switch.sirene_garage"]
+
+
+async def test_telecommande_ancienne_centrale_presente_en_rodage(hass, entree):
+    entree.add_to_hass(hass)
+    assert entree.options["rodage"] is True
+    result = await hass.config_entries.subentries.async_init(
+        (entree.entry_id, "telecommande"), context={"source": "user"}
+    )
+    assert "ancienne_centrale" in _marqueurs(result["data_schema"])
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            "nom": "Clavier Meiantech",
+            "source": "event",
+            "entite_event": "event.alarme_clavier",
+            "actions": {"armed_away": "arm", "disarm": "disarm"},
+            "ancienne_centrale": True,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (telecommande,) = _sous_entrees(entree, "telecommande")
+    assert telecommande.data["ancienne_centrale"] is True
+
+
+async def test_telecommande_ancienne_centrale_absente_hors_rodage(hass):
+    entree = MockConfigEntry(
+        domain=DOMAIN,
+        data={},
+        options={**OPTIONS_PAR_DEFAUT, "rodage": False},
+        unique_id=DOMAIN,
+        title="Alarme",
+    )
+    entree.add_to_hass(hass)
+    result = await hass.config_entries.subentries.async_init(
+        (entree.entry_id, "telecommande"), context={"source": "user"}
+    )
+    assert "ancienne_centrale" not in _marqueurs(result["data_schema"])
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            "nom": "Porte-clés",
+            "source": "event",
+            "entite_event": "event.porte_cles",
+            "actions": {"armed_away": "press_1"},
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (telecommande,) = _sous_entrees(entree, "telecommande")
+    assert telecommande.data["ancienne_centrale"] is False

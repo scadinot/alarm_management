@@ -39,6 +39,9 @@
               "armed_night_duree_sirene": "Night: siren duration",
               "armed_vacation_duree_sirene": "Vacation: siren duration",
               "duree_panique": "Panic siren duration"
+            },
+            "data_description": {
+              "sirenes": "siren entities or, failing that, switch entities."
             }
           },
           "surveillance": {

@@ -151,7 +151,10 @@ def _schema_options(options: dict[str, Any]) -> vol.Schema:
                             CONF_SIRENES,
                             description={"suggested_value": options[CONF_SIRENES]},
                         ): selector.EntitySelector(
-                            selector.EntitySelectorConfig(domain="siren", multiple=True)
+                            # Spec § 5.6 : siren.* ou, à défaut, switch.*.
+                            selector.EntitySelectorConfig(
+                                domain=["siren", "switch"], multiple=True
+                            )
                         ),
                         **durees_sirene,
                         vol.Required(

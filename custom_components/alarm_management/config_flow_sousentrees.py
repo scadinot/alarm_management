@@ -47,6 +47,7 @@ from .const import (
     CONF_MODES_CAPTEUR,
     CONF_NOTIFY,
     CONF_OUVERT_PERMIS,
+    CONF_RODAGE,
     CONF_SI_INJOIGNABLE,
     CONF_SOURCE,
     CONF_TELEPHONE,
@@ -523,7 +524,8 @@ class TelecommandeFlow(ConfigSubentryFlow):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Étape unique."""
+        """Étape unique ; « ancienne centrale » n'est proposée qu'en rodage."""
+        rodage = bool(self._get_entry().options.get(CONF_RODAGE, False))
         erreurs: dict[str, str] = {}
         if user_input is not None:
             source = user_input[CONF_SOURCE]
@@ -549,32 +551,34 @@ class TelecommandeFlow(ConfigSubentryFlow):
                             for action in ACTIONS_TELECOMMANDE
                         },
                         CONF_ARRET_AUTORISE: bool(user_input[CONF_ARRET_AUTORISE]),
-                        CONF_ANCIENNE_CENTRALE: bool(user_input[CONF_ANCIENNE_CENTRALE]),
+                        # Hors rodage, le champ est absent : toujours faux.
+                        CONF_ANCIENNE_CENTRALE: rodage
+                        and bool(user_input.get(CONF_ANCIENNE_CENTRALE, False)),
                     },
                 )
-        schema = vol.Schema(
-            {
-                vol.Required(CHAMP_NOM): _TEXTE,
-                vol.Required(CONF_SOURCE, default=SOURCE_EVENT): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=[SOURCE_EVENT, SOURCE_ZHA],
-                        mode=selector.SelectSelectorMode.LIST,
-                        translation_key="source_telecommande",
-                    )
-                ),
-                vol.Optional(CONF_ENTITE_EVENT): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="event")
-                ),
-                vol.Optional(CONF_IEEE): _TEXTE,
-                vol.Required(CONF_ACTIONS): section(
-                    vol.Schema(
-                        {vol.Optional(action): _TEXTE for action in ACTIONS_TELECOMMANDE}
-                    )
-                ),
-                vol.Required(CONF_ARRET_AUTORISE, default=False): _BOOLEEN,
-                vol.Required(CONF_ANCIENNE_CENTRALE, default=False): _BOOLEEN,
-            }
-        )
+        champs: dict[Any, Any] = {
+            vol.Required(CHAMP_NOM): _TEXTE,
+            vol.Required(CONF_SOURCE, default=SOURCE_EVENT): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[SOURCE_EVENT, SOURCE_ZHA],
+                    mode=selector.SelectSelectorMode.LIST,
+                    translation_key="source_telecommande",
+                )
+            ),
+            vol.Optional(CONF_ENTITE_EVENT): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="event")
+            ),
+            vol.Optional(CONF_IEEE): _TEXTE,
+            vol.Required(CONF_ACTIONS): section(
+                vol.Schema(
+                    {vol.Optional(action): _TEXTE for action in ACTIONS_TELECOMMANDE}
+                )
+            ),
+            vol.Required(CONF_ARRET_AUTORISE, default=False): _BOOLEEN,
+        }
+        if rodage:
+            champs[vol.Required(CONF_ANCIENNE_CENTRALE, default=False)] = _BOOLEEN
+        schema = vol.Schema(champs)
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
