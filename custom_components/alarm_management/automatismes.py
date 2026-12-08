@@ -1,6 +1,6 @@
 """Mise en marche automatique : départ de tous, heure de nuit (spec § 5.12).
 
-- **Départ de tous** : quand toutes les ``person.*`` liées passent ``not_home``
+- **Départ de tous** : quand toutes les ``person.*`` liées sont parties
   et que la centrale est arrêtée, une notification propose la marche Absent
   (bouton ``ALARM_MANAGEMENT_ARM_AWAY``) ; en option, la marche Absent se fait
   d'elle-même après ``marche_auto_minutes`` si personne n'est revenu.
@@ -8,7 +8,8 @@
   personne liée est présente, marche Nuit ou simple proposition
   (bouton ``ALARM_MANAGEMENT_ARM_NIGHT``).
 
-``unknown`` et ``unavailable`` ne comptent jamais comme « parti ». Une action de
+Une personne est partie si son état n'est pas ``home`` (``not_home`` ou une
+zone) ; ``unknown`` et ``unavailable`` sont neutres (ni partie, ni revenue). Une action de
 notification n'est acceptée que tant que sa proposition est en cours ; une
 mise en marche refusée n'est ni forcée ni retentée.
 
@@ -22,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, time
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import STATE_HOME, STATE_NOT_HOME, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_HOME, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import (
@@ -67,6 +68,14 @@ def _heure(texte: Any) -> time | None:
     except ValueError:
         _LOGGER.warning("Heure de nuit illisible, automatisme désactivé : %s", texte)
         return None
+
+
+def _parti(etat: str | None) -> bool:
+    """Absente de la maison : ``not_home`` ou une zone autre que ``home``.
+
+    ``unknown`` et ``unavailable`` restent neutres : ni partie, ni revenue.
+    """
+    return etat is not None and etat not in (STATE_HOME, STATE_UNKNOWN, STATE_UNAVAILABLE)
 
 
 class Automatismes:
@@ -128,7 +137,7 @@ class Automatismes:
         return None if state is None else state.state
 
     def _tous_partis(self) -> bool:
-        return all(self._etat(e) == STATE_NOT_HOME for e in self._entites)
+        return all(_parti(self._etat(e)) for e in self._entites)
 
     def _quelqu_un_chez_soi(self) -> bool:
         return any(self._etat(e) == STATE_HOME for e in self._entites)
@@ -138,13 +147,13 @@ class Automatismes:
         nouveau = event.data["new_state"]
         if nouveau is None:
             return
-        if nouveau.state not in (STATE_NOT_HOME, STATE_UNKNOWN, STATE_UNAVAILABLE):
+        if nouveau.state == STATE_HOME:
             self._annuler_depart()  # une personne est revenue
             return
         ancien = event.data["old_state"]
         if (
-            nouveau.state == STATE_NOT_HOME
-            and (ancien is None or ancien.state != STATE_NOT_HOME)
+            _parti(nouveau.state)
+            and (ancien is None or not _parti(ancien.state))
             and not self._depart_en_cours
             and self._tous_partis()
             and self._centrale.machine.etat is Etat.ARRETEE

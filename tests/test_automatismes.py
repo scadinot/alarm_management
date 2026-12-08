@@ -364,3 +364,35 @@ async def test_jamais_d_arret_automatique(hass: HomeAssistant) -> None:
 def test_le_module_n_appelle_jamais_desarmer() -> None:
     source = inspect.getsource(automatismes)
     assert "desarmer" not in source.replace("Jamais d'arrêt", "")
+
+
+# --- Ruling 26 : une zone autre que la maison vaut absence ----------------------------
+
+
+async def test_tous_en_zone_ou_not_home_propose(hass: HomeAssistant) -> None:
+    _, a, b = await deux_personnes(hass)
+    await etat(hass, "person.a", "Travail")
+    assert not a
+    await etat(hass, "person.b", "not_home")
+    assert len(propositions(a)) == 1 and len(propositions(b)) == 1
+
+
+async def test_passage_a_une_zone_garde_la_proposition(hass: HomeAssistant) -> None:
+    entree, a, b = await deux_personnes(hass)
+    await tous_partent(hass)
+    await etat(hass, "person.a", "Travail")
+    assert not retraits(a) and not retraits(b)
+    assert len(propositions(a)) == 1  # pas de seconde proposition non plus
+    await action(hass, ABSENT)
+    assert centrale(entree).machine.mode is Mode.ABSENT
+
+
+async def test_retour_a_la_maison_annule_depuis_une_zone(hass: HomeAssistant) -> None:
+    entree, a, b = await deux_personnes(hass)
+    await etat(hass, "person.a", "Travail")
+    await etat(hass, "person.b", "Travail")
+    assert len(propositions(a)) == 1
+    await etat(hass, "person.a", "home")
+    assert len(retraits(a)) == 1 and len(retraits(b)) == 1
+    await action(hass, ABSENT)
+    assert centrale(entree).machine.etat is Etat.ARRETEE
