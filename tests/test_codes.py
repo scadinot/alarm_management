@@ -64,6 +64,37 @@ def test_contrainte_reconnue():
     assert r.personne == p and r.contrainte is False
 
 
+def test_nombre_de_calculs_independant_du_code(monkeypatch):
+    """Copilot 4841974405 : code normal, code sous contrainte et code faux font
+    le même nombre de calculs scrypt (les deux empreintes sont toujours essayées)."""
+    from custom_components.alarm_management import codes as module_codes
+
+    personnes = [
+        personne("p1", code="1111", contrainte="9999"),
+        personne("p2", code="2222", contrainte="8888"),
+        personne("p3", code="3333"),
+        personne("p4", code=None),
+    ]
+    appels: list[int] = []
+    vrai_verifier = module_codes.verifier
+
+    def compter(code, empreinte):
+        appels.append(1)
+        return vrai_verifier(code, empreinte)
+
+    monkeypatch.setattr(module_codes, "verifier", compter)
+    nombres = {}
+    for code in ("1111", "9999", "8888", "3333", "4567"):
+        appels.clear()
+        resultat = Verificateur(personnes).verifier("panneau", code, 0.0)
+        nombres[code] = len(appels)
+        if code == "9999":
+            assert resultat.personne is personnes[0] and resultat.contrainte
+        if code == "1111":
+            assert resultat.personne is personnes[0] and not resultat.contrainte
+    assert set(nombres.values()) == {5}
+
+
 def test_blocage_par_source_isolee():
     v = Verificateur([personne(code="1111")])
     for i in range(5):

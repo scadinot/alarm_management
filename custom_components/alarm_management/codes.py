@@ -112,12 +112,16 @@ class Verificateur:
                 return Resultat(None, attente=attente)
 
         trouve: Resultat | None = None
-        for p in self._personnes:  # sans court-circuit : durée indépendante du résultat
-            if p.empreinte is not None and verifier(code, p.empreinte):
-                trouve = trouve or Resultat(p)
-            elif p.empreinte_contrainte is not None and verifier(
+        # Sans court-circuit : chaque empreinte existante est calculée, que le
+        # code soit normal, sous contrainte ou faux (même nombre de scrypt).
+        for p in self._personnes:
+            normal = p.empreinte is not None and verifier(code, p.empreinte)
+            contrainte = p.empreinte_contrainte is not None and verifier(
                 code, p.empreinte_contrainte
-            ):
+            )
+            if normal:
+                trouve = trouve or Resultat(p)
+            elif contrainte:
                 trouve = trouve or Resultat(p, contrainte=True)
         if trouve is not None:
             self._erreurs.pop(source, None)
