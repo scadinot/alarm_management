@@ -1,6 +1,7 @@
 """Tests des commandes : clavier ZHA, télécommandes, ancienne centrale, panique."""
 from __future__ import annotations
 
+import asyncio
 import copy
 
 import pytest
@@ -354,6 +355,7 @@ async def test_clavier_retour_etat_sans_boucle(hass, freezer, caplog):
         hass,
         personne("alice", "Alice", EMPREINTE_A),
         clavier(PANNEAU_ZHA, MAITRE),
+        rodage=False,  # alarm_trigger n'est renvoyé que hors rodage
     )
     centrale = entree.runtime_data
     evenements = capturer_tout(hass)
@@ -454,10 +456,14 @@ def fenetre() -> dict:
     }
 
 
-async def installer_retour(hass, *autres) -> tuple[MockConfigEntry, Retour]:
+async def installer_retour(hass, *autres, **options) -> tuple[MockConfigEntry, Retour]:
     retour = Retour(hass)
     entree = await installer(
-        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE), *autres
+        hass,
+        personne("alice", "Alice", EMPREINTE_A),
+        clavier(PANNEAU_ZHA, MAITRE),
+        *autres,
+        **options,
     )
     assert retour.appels() == [("alarm_disarm", {"entity_id": PANNEAU_ZHA, "code": MAITRE})]
     return entree, retour
@@ -511,7 +517,7 @@ async def test_clavier_echo_sans_code_maitre_sans_boucle(hass, freezer):
 
 async def test_clavier_panique_perimee_ne_redeclenche_pas(hass, freezer):
     """Écho « panic » d'un alarm_trigger arrivé après l'arrêt : pas de redéclenchement."""
-    entree, retour = await installer_retour(hass)
+    entree, retour = await installer_retour(hass, rodage=False)  # alarm_trigger hors rodage
     centrale = entree.runtime_data
     await centrale.async_panique(par="panneau")
     await hass.async_block_till_done()
@@ -530,8 +536,8 @@ async def test_clavier_fenetre_echo_depuis_fin_appel(hass, freezer):
         freezer.tick(10)  # l'appel dure 10 s
 
     hass.services.async_register("alarm_control_panel", "alarm_trigger", lent)
-    entree = await installer(
-        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+    entree = await installer(  # alarm_trigger : hors rodage seulement
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE), rodage=False
     )
     centrale = entree.runtime_data
     await centrale.async_panique(par="panneau")
@@ -541,6 +547,65 @@ async def test_clavier_fenetre_echo_depuis_fin_appel(hass, freezer):
     assert retour.nombre("alarm_disarm") == 2
     await zha(hass, IEEE_CLAVIER, "panic")  # écho : 10 s après la planification
     assert centrale.machine.etat is Etat.ARRETEE
+
+
+async def test_clavier_rodage_sans_alarm_trigger(hass, freezer):
+    """Ruling 32 : en rodage, pas d'alarm_trigger au clavier (le rodage reste
+    silencieux) ; les autres retours d'état continuent."""
+    retour = Retour(hass)
+    entree = await installer(
+        hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE), rodage=True
+    )
+    centrale = entree.runtime_data
+    await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+    assert retour.nombre("alarm_arm_night") == 1
+    await centrale.async_panique(par="panneau")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.DECLENCHEE
+    assert retour.nombre("alarm_trigger") == 0
+    await avancer(hass, freezer, 10)
+    await zha(hass, IEEE_CLAVIER, "panic")  # panique au clavier : pas de renvoi non plus
+    assert retour.nombre("alarm_trigger") == 0
+    await touche(hass, "Disarm", CODE_A)
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert retour.nombre("alarm_disarm") == 2  # démarrage, puis cet arrêt
+
+
+async def test_clavier_renvoi_borne_echo_oublie(hass, monkeypatch, caplog):
+    """Ruling 32 : un renvoi bloqué est abandonné au bout du délai ; l'écho
+    attendu est oublié (une vraie trame du clavier est de nouveau suivie d'un
+    renvoi) ; trace sans code."""
+    from custom_components.alarm_management import commandes as module_commandes
+
+    monkeypatch.setattr(module_commandes, "DELAI_RENVOI", 0.01)
+    retour = Retour(hass)
+    relache = asyncio.Event()
+    nuits: list[dict] = []
+
+    async def bloque(call):
+        nuits.append(dict(call.data))
+        await relache.wait()
+
+    hass.services.async_register("alarm_control_panel", "alarm_arm_night", bloque)
+    try:
+        entree = await installer(
+            hass, personne("alice", "Alice", EMPREINTE_A), clavier(PANNEAU_ZHA, MAITRE)
+        )
+        centrale = entree.runtime_data
+        assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+        await asyncio.wait_for(hass.async_block_till_done(), 5)
+        assert len(nuits) == 1
+        assert "Clavier entrée" in traces(caplog)
+        # Trame du clavier qui ressemble à l'écho, sans le code maître : plus
+        # attendue, elle est suivie d'un nouveau renvoi.
+        await touche(hass, "Arm_Night_Sleep_Only", CODE_A)
+        await asyncio.wait_for(hass.async_block_till_done(), 5)
+        assert len(nuits) == 2
+        assert retour.total() == 1  # alarm_disarm du démarrage
+        assert MAITRE not in traces(caplog) and CODE_A not in traces(caplog)
+    finally:
+        relache.set()
+        await hass.async_block_till_done()
 
 
 async def test_clavier_code_maitre_jamais_verifie(hass, freezer, caplog):

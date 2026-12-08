@@ -8,7 +8,10 @@
   ZHA republie ce renvoi comme une commande du clavier portant le code maître :
   une trame ``arm`` au code maître est donc toujours ignorée, jamais vérifiée
   ni comptée (pas de boucle, pas de code faux) ; l'écho ``panic`` d'un
-  ``alarm_trigger`` est attendu pendant l'appel et 5 s après sa fin.
+  ``alarm_trigger`` est attendu pendant l'appel et 5 s après sa fin. Un appel
+  de renvoi est borné à 10 s ; au-delà, l'écho n'est plus attendu. En rodage,
+  le déclenchement n'est pas renvoyé (``alarm_trigger`` ferait sonner le
+  clavier) ; les autres états le sont.
   ZHA traitant aussi chaque trame du clavier, toute trame qui n'est pas un
   écho est suivie d'un renvoi de l'état courant, refus compris.
 - **Télécommande** : bouton d'une entité ``event`` (nouvel horodatage) ou
@@ -21,6 +24,7 @@ Aucun code n'est écrit : ni au journal, ni dans les traces.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Coroutine, Sequence
 from functools import partial
@@ -88,6 +92,7 @@ RETOURS = {
     Etat.DECLENCHEE: ("alarm_trigger", "panic"),
 }
 DUREE_ECHO = 5.0  # secondes pendant lesquelles l'écho d'un renvoi est attendu
+DELAI_RENVOI = 10.0  # secondes au plus pour un appel de renvoi vers le clavier
 
 # Commande de la centrale, appelée dans la tâche (la coroutine n'existe qu'alors).
 type Action = Callable[[], Coroutine[Any, Any, Any]]
@@ -343,6 +348,8 @@ class Commandes:
         """Renvoie ``etat`` aux claviers qui ne l'ont pas déjà reçu."""
         if (retour := RETOURS.get(etat)) is None:
             return  # mise en marche, délai d'entrée : rien n'est renvoyé
+        if etat is Etat.DECLENCHEE and self._rodage():
+            return  # rodage : le clavier ne sonne pas (option lue en direct)
         service, cle = retour
         for ieee in ieees:
             clavier = self._claviers[ieee]
@@ -353,22 +360,34 @@ class Commandes:
             self._echos.setdefault(ieee, []).append(echo)
             self._entry.async_create_task(
                 self._hass,
-                self._async_renvoyer(clavier, service, echo),
+                self._async_renvoyer(ieee, clavier, service, echo),
                 f"{DOMAIN} retour clavier",
             )
 
     async def _async_renvoyer(
-        self, clavier: ConfigSubentry, service: str, echo: list[Any]
+        self, ieee: str, clavier: ConfigSubentry, service: str, echo: list[Any]
     ) -> None:
         try:
-            await self._hass.services.async_call(
-                "alarm_control_panel",
+            async with asyncio.timeout(DELAI_RENVOI):
+                await self._hass.services.async_call(
+                    "alarm_control_panel",
+                    service,
+                    {
+                        "entity_id": clavier.data[CONF_ENTITE_ZHA],
+                        "code": clavier.data[CONF_CODE_MAITRE_ZHA],
+                    },
+                    blocking=True,
+                )
+        except TimeoutError:
+            # Appel abandonné : son écho n'est plus attendu (pas de fenêtre ouverte).
+            attendus = self._echos.get(ieee, [])
+            if echo in attendus:
+                attendus.remove(echo)
+            _LOGGER.warning(
+                "Retour d'état vers le clavier %s sans réponse après %s s (%s)",
+                clavier.title,
+                DELAI_RENVOI,
                 service,
-                {
-                    "entity_id": clavier.data[CONF_ENTITE_ZHA],
-                    "code": clavier.data[CONF_CODE_MAITRE_ZHA],
-                },
-                blocking=True,
             )
         except Exception as err:  # noqa: BLE001 - le retour ne bloque jamais la centrale
             # Ni code ni données de l'appel dans la trace.
