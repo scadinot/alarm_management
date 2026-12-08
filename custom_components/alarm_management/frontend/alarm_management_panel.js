@@ -129,7 +129,10 @@ class AlarmManagementPanel extends HTMLElement {
     this._jetonJournal = 0;
     this._desabonner = null;
     this._relance = null;
-    this._surPret = () => { this._lacher(); this._abonner(); };
+    // Reconnexion à HA : l'ancien abonnement est mort avec l'ancienne connexion. Son
+    // désabonnement n'est pas envoyé (l'identifiant peut appartenir à un autre
+    // abonnement de la nouvelle connexion) ; il est oublié, puis refait.
+    this._surPret = () => { this._desabonner = null; this._lacher(); this._abonner(); };
     this.shadowRoot.addEventListener('click', (ev) => this._surClic(ev));
     this.shadowRoot.addEventListener('change', (ev) => this._surChangement(ev));
     this.shadowRoot.addEventListener('keydown', (ev) => this._surTouche(ev));
@@ -267,6 +270,7 @@ class AlarmManagementPanel extends HTMLElement {
   }
 
   _armer(mode, forcer) {
+    if (this._occupe) return; // le code tapé reste pour la commande suivante
     // Le code (facultatif pour la marche) désigne son auteur ; il est effacé avant l'envoi.
     const code = this._prendreCode();
     const msg = { type: 'alarm_management/armer', mode, forcer: !!forcer };
@@ -275,6 +279,7 @@ class AlarmManagementPanel extends HTMLElement {
   }
 
   _desarmer() {
+    if (this._occupe) return;
     if (!this._code) {
       this._avis = { type: 'erreur', texte: "Tapez le code pour l'arrêt." };
       this._rendre();
