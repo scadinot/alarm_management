@@ -471,8 +471,7 @@ async def test_rechargement_pendant_alerte(hass, freezer):
     await avancer(hass, freezer, 10)  # t0 + 180 s
     (vers_b,) = services["mobile_app_b"]
     assert vers_b.data["message"].startswith("Intrusion : Baie")
-    # Vers A : l'intrusion une seule fois (l'appel impossible de t0 + 120 s
-    # ouvre une alerte chaîne, qui lui va aussi).
+    # Vers A : l'intrusion une seule fois.
     assert [m for m in messages(services["mobile_app_a"]) if m.startswith("Intrusion")] == [
         messages(services["mobile_app_a"])[0]
     ]
@@ -501,7 +500,7 @@ async def test_echeance_passee_pendant_l_arret(hass, freezer):
         if e.alerte == cle and e.message.startswith("Intrusion : Baie")
     ]
     assert len(ouvertures) == 1
-    # Le secours : l'intrusion une seule fois (puis la chaîne, téléphone absent).
+    # Le secours : l'intrusion une seule fois.
     assert [m for m in messages(services["secours"]) if m.startswith("Intrusion")] == [
         messages(services["secours"])[0]
     ]
@@ -552,8 +551,9 @@ async def test_service_notify_absent(hass, freezer):
     assert [
         e for e in centrale.journal.lire() if "téléphone non configuré" in e.message
     ]
+    # Appels désactivés (ruling 13) : pas d'alerte chaîne pour le téléphone.
     assert messages(services["secours"])[-1] == (
-        "Chaîne d'alerte : téléphone non configuré (appel impossible vers A)"
+        "Chaîne d'alerte : notification impossible vers A"
     )
     prevenus = centrale.etat_public()["alertes"][0]["prevenus"]
     assert {"contact": "a", "canal": "appel"}.items() <= next(
@@ -756,3 +756,36 @@ async def test_arret_en_echec_du_cote_des_alertes_arret_normal(hass, freezer, ca
     await hass.async_block_till_done()
     assert centrale.machine.etat is Etat.ARRETEE
     assert "Moteur d'alertes en échec (RuntimeError)" in traces(caplog)
+
+
+# --- Relecture finale : téléphone non configuré (ruling 13) -------------------------
+
+
+async def test_telephone_non_configure_appels_desactives(hass, freezer):
+    """App, domaine ou webhook vide : appels désactivés. L'appel dû est inscrit
+    (J_APPEL), sans alerte chaîne ni message au secours."""
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+    ouvertes = async_capture_events(hass, f"{DOMAIN}_alert_opened")
+    await declencher(hass, centrale)
+    await avancer(hass, freezer, 120)  # appel de A dû
+    (entree_appel,) = [e for e in centrale.journal.lire() if "téléphone non configuré" in e.message]
+    assert entree_appel.type == "appel" and not entree_appel.masque
+    assert entree_appel.message == "Appel vers A non passé : téléphone non configuré"
+    assert [e.data["categorie"] for e in ouvertes] == ["intrusion"]
+    assert not [m for m in messages(services["secours"]) if m.startswith("Chaîne")]
+    assert not [m for m in messages(services["mobile_app_a"]) if m.startswith("Chaîne")]
+
+
+async def test_telephone_non_configure_contrainte_masquee(hass, freezer):
+    entree, services = await preparer(
+        hass, freezer, contact("c", "C", rang=2, notify=None, telephone="0033600000003")
+    )
+    centrale = entree.runtime_data
+    assert not await centrale.async_acquitter(CONTRAINTE_A, "service")
+    await hass.async_block_till_done()  # C (rang 2, sans notification) : appel dû aussitôt
+    (entree_appel,) = [
+        e for e in centrale.journal.lire(avec_masques=True) if "téléphone non configuré" in e.message
+    ]
+    assert entree_appel.masque and entree_appel.alerte
+    assert services["secours"] == []

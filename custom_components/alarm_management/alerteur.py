@@ -174,9 +174,10 @@ class Alerteur:
         self._secours = _service(options.get(CONF_SECOURS))
         self._informations = options.get(CONF_INFORMATIONS) or ""
         self._alertes = Alertes(self._reglages, self._contacts, heure_locale)
-        # Téléphone : sans app, domaine ou webhook, un appel est inscrit impossible.
+        # Téléphone : sans app, domaine ou webhook, les appels sont désactivés
+        # (un appel dû est seulement inscrit).
         self.telephone: TelephoneSip | None = self._creer_telephone(options)
-        # Surveillance de la chaîne : seulement si l'app est configurée.
+        # Surveillance de la chaîne : seulement si le téléphone est configuré.
         self._chaine: SurveillanceChaine | None = self._creer_chaine(options)
         self._demarre = False
         self._arrete = False
@@ -204,9 +205,11 @@ class Alerteur:
         return self.telephone.instantane() if self.telephone is not None else None
 
     def _creer_chaine(self, options: Mapping[str, Any]) -> SurveillanceChaine | None:
-        slug = (options.get(CONF_SIP_APP) or "").strip()
-        if not slug:
+        """Surveillance seulement si le téléphone est configuré (app, domaine et
+        webhook) : sinon les appels sont désactivés et l'entité indisponible."""
+        if self.telephone is None:
             return None
+        slug = (options.get(CONF_SIP_APP) or "").strip()
         capteur = (options.get(CONF_SIP_ENREGISTREMENT) or "").strip() or None
         return SurveillanceChaine(
             self._hass,
@@ -387,14 +390,17 @@ class Alerteur:
         )
 
     @callback
-    def acquitter_par(self, personne: Personne, cle: str | None = None) -> bool:
+    def acquitter_par(
+        self, personne: Personne, cle: str | None = None, *, publiques: bool = False
+    ) -> bool:
         """Acquittement par code : l'alerte ``cle``, ou toutes celles que la
-        personne peut acquitter (une contrainte ouverte par un autre comprise) ;
-        vrai si au moins une a été acquittée."""
+        personne peut acquitter (une contrainte ouverte par un autre comprise,
+        sauf avec ``publiques`` : panneau, ruling 11) ; vrai si au moins une a
+        été acquittée."""
         cles = (
             [cle]
             if cle is not None
-            else [o["cle"] for o in self._alertes.ouvertes(publiques=False)]
+            else [o["cle"] for o in self._alertes.ouvertes(publiques=publiques)]
         )
         acquittees = False
 
@@ -682,18 +688,28 @@ class Alerteur:
 
         personne = self._personnes.get(effet.contact)
         numero = personne.telephone if personne is not None else None
-        if self.telephone is not None and numero:
+        nom = personne.nom if personne is not None else effet.contact
+        if self.telephone is None:
+            # Téléphone non configuré (app, domaine ou webhook vide) : appels
+            # désactivés (spec § 9), inscrit seulement, sans alerte chaîne.
+            self._centrale._journaliser(
+                J_APPEL,
+                f"Appel vers {nom} non passé : téléphone non configuré",
+                masque=masque,
+                alerte=effet.cle,
+            )
+            return
+        if numero:
             self.telephone.appeler(effet.cle, effet.contact, numero, effet.message, effet.priorite)
             return
-        nom = personne.nom if personne is not None else effet.contact
         self._centrale._journaliser(
             J_APPEL,
-            f"Appel impossible vers {nom} : téléphone non configuré",
+            f"Appel impossible vers {nom} : numéro absent",
             masque=masque,
             alerte=effet.cle,
         )
         self._apres_echec(
-            f"Téléphone non configuré (appel impossible vers {nom})",
+            f"Numéro absent (appel impossible vers {nom})",
             REPETITION_TELEPHONE,
             masque,
         )

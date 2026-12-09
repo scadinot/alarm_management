@@ -249,7 +249,8 @@ async def ws_desarmer(
 async def ws_acquitter(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Acquittement des alertes ouvertes par code.
+    """Acquittement par code des alertes publiques ouvertes (jamais une
+    contrainte : ruling 11, seule l'action ``acknowledge`` la ferme par code).
 
     Un code de contrainte répond comme le code normal de la même personne."""
     if (entree := _entree(hass)) is None:
@@ -259,7 +260,7 @@ async def ws_acquitter(
         _erreur(connection, msg["id"], NON_AUTORISE)
         return
     centrale = entree.runtime_data
-    if await centrale.async_acquitter(msg["code"], SOURCE_PANNEAU):
+    if await centrale.async_acquitter(msg["code"], SOURCE_PANNEAU, publiques=True):
         connection.send_result(msg["id"], {"ok": True})
     elif centrale.dernier_refus is not None:
         _refuser(connection, msg["id"], centrale)

@@ -15,9 +15,11 @@ from custom_components.alarm_management.machine import Mode
 from test_centrale import (
     BAIE,
     CODE_A,
+    CODE_B,
     CODE_FAUX,
     CONTRAINTE_A,
     EMPREINTE_A,
+    EMPREINTE_B,
     EMPREINTE_CONTRAINTE_A,
     PORTE,
     SIRENE,
@@ -564,3 +566,54 @@ async def test_ws_essai_chaine(hass, freezer, hass_ws_client):
     with patch.object(entree.runtime_data.alerteur, "essai", return_value=False):
         reponse = await client.envoyer("essai_chaine")
     assert reponse["success"] and reponse["result"] == {"ok": False}
+
+
+async def test_ws_acquitter_ne_ferme_pas_une_contrainte(hass, freezer, hass_ws_client):
+    """Ruling 11 : le panneau (WebSocket) n'acquitte que les alertes publiques ;
+    l'action ``acknowledge`` garde la règle de la spec (le code d'une autre
+    personne ferme aussi la contrainte)."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    from custom_components.alarm_management.alertes import Categorie
+    from test_alerteur import contact
+
+    services = {
+        nom: async_mock_service(hass, "notify", nom)
+        for nom in ("mobile_app_a", "mobile_app_b", "secours")
+    }
+    entree = await installer(
+        hass,
+        contact(
+            "a", "A", rang=1, notify="notify.mobile_app_a",
+            code=EMPREINTE_A, contrainte=EMPREINTE_CONTRAINTE_A,
+        ),
+        contact("b", "B", rang=2, notify="notify.mobile_app_b", code=EMPREINTE_B),
+        secours="notify.secours",
+    )
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    client = await ouvrir(hass, hass_ws_client)
+
+    # Contrainte de A (comme le code normal : rien d'ouvert, faux).
+    assert (await client.envoyer("acquitter", code=CONTRAINTE_A))["result"] == {"ok": False}
+    centrale.alerteur.ouvrir(Categorie.FUITE, "Fuite d'eau : Cave")
+    await hass.async_block_till_done()
+
+    # B acquitte la fuite au panneau : la contrainte reste ouverte et masquée.
+    assert (await client.envoyer("acquitter", code=CODE_B))["result"] == {"ok": True}
+    await hass.async_block_till_done()
+    assert [o["categorie"] for o in centrale.alerteur.ouvertes(publiques=False)] == [
+        "contrainte"
+    ]
+    assert [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
+    assert not [e for e in centrale.journal.lire() if "silencieuse" in e.message.lower()]
+    secours = " ".join(a.data["message"] for a in services["secours"]).lower()
+    assert "silencieuse" not in secours and "contrainte" not in secours
+    etat = (await client.envoyer("etat"))["result"]
+    assert etat["alertes"] == [] and "contrainte" not in json.dumps(etat).lower()
+
+    # L'action acknowledge avec le code de B ferme la contrainte (spec § 5.4).
+    await hass.services.async_call(DOMAIN, "acknowledge", {"code": CODE_B}, blocking=True)
+    await hass.async_block_till_done()
+    assert centrale.alerteur.ouvertes(publiques=False) == []
+    assert not [e for e in centrale.journal.lire(avec_masques=True) if e.masque]

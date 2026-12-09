@@ -505,9 +505,13 @@ class Centrale:
                 self._alertes_sures(lambda: self._alerteur.arret(personne.nom), publique=True)
             return True
 
-    async def async_acquitter(self, code: str, source: str) -> bool:
+    async def async_acquitter(
+        self, code: str, source: str, *, publiques: bool = False
+    ) -> bool:
         """Acquitte par code les alertes ouvertes (spec § 5.4) ; faux si le code
         est refusé (comme ``async_desarmer``) ou si rien n'a été acquitté.
+        ``publiques`` (panneau, ruling 11) : jamais une contrainte, que seuls
+        l'action ``acknowledge``, la touche 1 et le bouton ferment.
 
         Le code sous contrainte rend ce que rendrait le code normal (vrai si une
         alerte visible était ouverte) et ouvre l'alerte silencieuse."""
@@ -530,7 +534,8 @@ class Centrale:
                 self._contrainte(personne, Moyen.CODE)
                 return visibles
             return self._alertes_sures(
-                lambda: self._alerteur.acquitter_par(personne), defaut=False
+                lambda: self._alerteur.acquitter_par(personne, publiques=publiques),
+                defaut=False,
             )
 
     def _contrainte(self, personne: Personne, moyen: Moyen) -> None:

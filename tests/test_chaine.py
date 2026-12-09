@@ -144,6 +144,9 @@ async def installer_chaine(hass, freezer, *, app: bool | None = True, **options)
         for nom in ("mobile_app_a", "secours")
     }
     hass.states.async_set(BAIE, "off")
+    if options.get("sip_app"):
+        # Chaîne surveillée seulement si le téléphone est configuré (ruling 13).
+        options = {"sip_domaine": "sip.example.net", "sip_webhook": "ha_sip_global", **options}
     lecture = AsyncMock(return_value=app)
     with patch(LECTURE, lecture):
         entree = await installer(
@@ -233,6 +236,24 @@ async def test_sans_app_entite_indisponible_et_aucune_alerte(hass, freezer):
     lecture.assert_not_called()
     assert services["secours"] == []
     assert services["mobile_app_a"] == []
+
+
+async def test_telephone_incomplet_chaine_non_surveillee(hass, freezer):
+    """Ruling 13 : sans domaine ou webhook, les appels sont désactivés et la
+    chaîne n'est pas surveillée (entité indisponible, aucune alerte)."""
+    for options in (
+        {"sip_app": SLUG, "sip_domaine": "", "sip_webhook": "w"},
+        {"sip_app": SLUG, "sip_domaine": "d", "sip_webhook": ""},
+    ):
+        entree, services, lecture = await installer_chaine(hass, freezer, app=False, **options)
+        assert hass.states.get(entite(hass, entree)).state == "unavailable"
+        with patch(LECTURE, lecture):
+            for _ in range(10):
+                await avancer(hass, freezer, 60)
+        lecture.assert_not_called()
+        assert services["secours"] == []
+        assert await hass.config_entries.async_remove(entree.entry_id)
+        await hass.async_block_till_done()
 
 
 async def test_supervisor_indisponible_alerte_apres_15_min(hass, freezer):
