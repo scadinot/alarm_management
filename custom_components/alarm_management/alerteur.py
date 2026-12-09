@@ -72,6 +72,7 @@ from .const import (
 )
 from .chaine import SurveillanceChaine
 from .ha_sip import TelephoneSip
+from .informations import INFORMATIONS_ABSENTES, INFORMATIONS_EN_ERREUR
 from .machine import EV_PANIC, EV_SENSOR_FAULT, EV_TRIGGERED, Etat, Evenement, Mode
 
 if TYPE_CHECKING:
@@ -104,8 +105,6 @@ ETATS_LISIBLES = {
     Etat.DECLENCHEE: "déclenchée",
 }
 ETATS_AVEC_MODE = (Etat.MISE_EN_MARCHE, Etat.ABSENT, Etat.NUIT, Etat.VACANCES)
-INFORMATIONS_ABSENTES = "Aucune information configurée."
-INFORMATIONS_EN_ERREUR = "Informations indisponibles."
 # Cascade sans destinataire : notification persistante (une par entrée).
 TITRE_SANS_DESTINATAIRE = "Alarme : aucune personne dans la cascade"
 MESSAGE_SANS_DESTINATAIRE = (
