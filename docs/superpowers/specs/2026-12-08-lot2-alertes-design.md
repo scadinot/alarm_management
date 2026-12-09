@@ -1,7 +1,7 @@
 # Lot 2 — Alertes (0.2.0) — conception
 
-*Date : 08/12/2026. Statut : relue par un constructeur ; en attente de la
-validation de l'utilisateur.*
+*Date : 08/12/2026. Statut : relue par un constructeur ; **validée par
+l'utilisateur le 09/12/2026**.*
 
 Conception générale : `2026-12-08-alarm-management-design.md` (appelée ici
 « la conception générale »). Ce document la précise pour la version 0.2.0 ; en
