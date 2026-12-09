@@ -12,10 +12,13 @@ from homeassistant.exceptions import ServiceValidationError, Unauthorized, Unkno
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.alarm_management.const import DOMAIN
+from custom_components.alarm_management.machine import Etat
+from test_alerteur import declencher, preparer
 from test_centrale import (
     CODE_A,
     CODE_B,
     CODE_FAUX,
+    CONTRAINTE_A,
     EMPREINTE_A,
     EMPREINTE_B,
     PORTE,
@@ -272,3 +275,74 @@ async def test_aucun_code_dans_les_erreurs(hass, freezer):
         await action(hass, "disarm", code=CODE_FAUX)
     e = erreur.value
     assert CODE_FAUX not in json.dumps([str(e), e.translation_placeholders, e.args], default=str)
+
+
+# --- Alertes : acquittement et essai de la chaîne ----------------------------------
+
+
+async def test_acknowledge_code_valide(hass, freezer):
+    entree, _ = await preparer(hass, freezer)
+    await declencher(hass, entree.runtime_data)
+    await action(hass, "acknowledge", code=CODE_A)
+    assert entree.runtime_data.etat_public()["alertes"] == []
+    assert entree.runtime_data.machine.etat is Etat.DECLENCHEE
+
+
+async def test_acknowledge_code_faux(hass, freezer, caplog):
+    entree, _ = await preparer(hass, freezer)
+    await declencher(hass, entree.runtime_data)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "acknowledge", code=CODE_FAUX)
+    assert erreur.value.translation_key == "refus_code_faux"
+    assert CODE_FAUX not in caplog.text
+
+
+async def test_acknowledge_rien_a_acquitter(hass, freezer):
+    await preparer(hass, freezer)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "acknowledge", code=CODE_A)
+    assert erreur.value.translation_key == "rien_a_acquitter"
+
+
+async def test_acknowledge_contrainte_invisible(hass, freezer):
+    """Le code sous contrainte se comporte comme le code normal pour l'appelant."""
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+    await declencher(hass, centrale)
+    await action(hass, "acknowledge", code=CONTRAINTE_A)  # aucune exception
+    assert centrale.etat_public()["alertes"] == []
+    assert "Alerte silencieuse" in services["mobile_app_b"][-1].data["message"]
+
+
+async def test_acknowledge_contrainte_sans_alerte_comme_code_normal(hass, freezer):
+    entree, services = await preparer(hass, freezer)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "acknowledge", code=CONTRAINTE_A)
+    assert erreur.value.translation_key == "rien_a_acquitter"
+    await hass.async_block_till_done()
+    assert "Alerte silencieuse" in services["mobile_app_b"][-1].data["message"]
+
+
+async def test_test_alert_chain_premier_rang(hass, freezer):
+    entree, services = await preparer(hass, freezer)
+    await action(hass, "test_alert_chain")
+    assert "Essai" in services["mobile_app_a"][0].data["message"]
+    assert services["mobile_app_b"] == []
+    with pytest.raises(ServiceValidationError) as erreur:  # essai déjà en cours
+        await action(hass, "test_alert_chain")
+    assert erreur.value.translation_key == "essai_impossible"
+
+
+async def test_test_alert_chain_personne_nommee(hass, freezer):
+    entree, services = await preparer(hass, freezer)
+    await action(hass, "test_alert_chain", personne=" B ")
+    assert "Essai" in services["mobile_app_b"][0].data["message"]
+    assert services["mobile_app_a"] == []
+
+
+async def test_test_alert_chain_personne_inconnue(hass, freezer):
+    entree, services = await preparer(hass, freezer)
+    with pytest.raises(ServiceValidationError) as erreur:
+        await action(hass, "test_alert_chain", personne="b")  # casse respectée
+    assert erreur.value.translation_key == "personne_inconnue"
+    assert services["mobile_app_a"] == [] and services["mobile_app_b"] == []

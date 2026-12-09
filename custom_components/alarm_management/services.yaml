@@ -34,3 +34,16 @@ disarm:
           type: password
 skip_delay:
 test_siren:
+acknowledge:
+  fields:
+    code:
+      required: true
+      selector:
+        text:
+          type: password
+test_alert_chain:
+  fields:
+    personne:
+      required: false
+      selector:
+        text:

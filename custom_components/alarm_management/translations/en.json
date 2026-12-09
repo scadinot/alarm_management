@@ -446,6 +446,15 @@
     },
     "pas_de_centrale": {
       "message": "Alarm Management is not loaded."
+    },
+    "rien_a_acquitter": {
+      "message": "No open alert to acknowledge."
+    },
+    "personne_inconnue": {
+      "message": "Unknown person: no one has this name."
+    },
+    "essai_impossible": {
+      "message": "Chain test impossible: a test is already running, or nobody can be reached."
     }
   },
   "services": {
@@ -488,6 +497,26 @@
     "test_siren": {
       "name": "Test siren",
       "description": "Sounds the sirens for 2 seconds."
+    },
+    "acknowledge": {
+      "name": "Acknowledge",
+      "description": "Acknowledges the open alerts with a code.",
+      "fields": {
+        "code": {
+          "name": "Code",
+          "description": "Code of the person acknowledging."
+        }
+      }
+    },
+    "test_alert_chain": {
+      "name": "Test alert chain",
+      "description": "Sends a test notification and call to the first person in the cascade, or to the named person.",
+      "fields": {
+        "personne": {
+          "name": "Person",
+          "description": "Name of the person to test (empty = first in the cascade)."
+        }
+      }
     }
   }
 }

@@ -509,6 +509,10 @@ class Centrale:
             return self._alerteur.acquitter_par(personne)
 
     @property
+    def personnes(self) -> list[Personne]:
+        return self._personnes
+
+    @property
     def alerteur(self) -> Alerteur:
         return self._alerteur
 
