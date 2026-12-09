@@ -93,7 +93,7 @@
           "sonnerie": "Ringing time",
           "duree_appel": "Maximum call duration",
           "duree_entrant": "Maximum incoming call duration",
-          "informations": "Information message"
+          "informations": "Information message (expert mode)"
         },
         "data_description": {
           "sip_app": "Slug of the SIP add-on, for example c7744bff_ha-sip-ng.",
@@ -107,7 +107,7 @@
           "sonnerie": "Seconds the phone rings; 10 to 120.",
           "duree_appel": "Seconds; 20 to 300.",
           "duree_entrant": "Seconds; an answered incoming call (read-only voice menu) is hung up after this duration if the caller has not hung up; 60 to 1800.",
-          "informations": "Optional template read to the person who answers."
+          "informations": "Jinja template read to the person who answers, only in expert mode. The mode and the line-based message are set in the « Informations (touche 5) » card of the Alarm panel."
         }
       },
       "rodage": {

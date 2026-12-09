@@ -1423,10 +1423,67 @@ async def test_migration_complete_les_options(hass):
     entree.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entree.entry_id)
     await hass.async_block_till_done()
-    assert entree.minor_version == 2
+    assert entree.minor_version == 3
+    assert entree.options["informations_mode"] == "lignes"
+    assert entree.options["informations_lignes"] == []
     assert entree.options["delai_appel"] == 120
     assert entree.options["seuil_pile"] == 33
     assert set(OPTIONS_PAR_DEFAUT) <= set(entree.options)
+
+
+async def test_migration_garde_le_modele_en_expert(hass):
+    options = copy.deepcopy(OPTIONS_PAR_DEFAUT)
+    options.pop("informations_mode", None)
+    options.pop("informations_lignes", None)
+    options["informations"] = "Il fait {{ 1 }}."
+    entree = MockConfigEntry(
+        domain=DOMAIN, data={}, options=options, unique_id=DOMAIN,
+        version=1, minor_version=2,
+    )
+    entree.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    assert entree.minor_version == 3
+    assert entree.options["informations_mode"] == "expert"
+    assert entree.options["informations_lignes"] == []
+    assert entree.options["informations"] == "Il fait {{ 1 }}."
+
+
+async def test_options_enregistrer_garde_les_lignes_du_panneau(hass, entree):
+    entree.add_to_hass(hass)
+    ligne = {"entite": "sensor.soc", "phrase": "Batteries à {valeur} pour cent."}
+    result = await _reglages(hass, entree, {"alertes": dict(ALERTES)}, enregistrer=False)
+    hass.config_entries.async_update_entry(
+        entree,
+        options={
+            **entree.options,
+            "informations_mode": "lignes",
+            "informations_lignes": [ligne],
+        },
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "enregistrer"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entree.options["informations_mode"] == "lignes"
+    assert entree.options["informations_lignes"] == [ligne]
+
+
+def test_libelle_informations_mode_expert():
+    from pathlib import Path
+
+    racine = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    attendus = {
+        "strings.json": "Information message (expert mode)",
+        "translations/en.json": "Information message (expert mode)",
+        "translations/fr.json": "Message d'informations (mode expert)",
+    }
+    for fichier, libelle in attendus.items():
+        etapes = json.loads((racine / fichier).read_text(encoding="utf-8"))["options"]["step"]
+        assert etapes["alertes"]["data"]["informations"] == libelle, fichier
+    assert (racine / "strings.json").read_text(encoding="utf-8") == (
+        racine / "translations/en.json"
+    ).read_text(encoding="utf-8")
 
 
 def test_libelle_duree_maximale_appel_entrant():

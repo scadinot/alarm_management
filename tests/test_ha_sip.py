@@ -1511,7 +1511,9 @@ async def test_sans_app_telephone_non_configure(hass, freezer):
 
 async def test_informations_modele_rendu(hass, freezer, hass_client_no_auth):
     stdin = async_mock_service(hass, "hassio", "addon_stdin")
-    entree, _ = await preparer_sip(hass, freezer, informations="Il fait {{ 19 + 1 }} degrés.")
+    entree, _ = await preparer_sip(
+        hass, freezer, informations_mode="expert", informations="Il fait {{ 19 + 1 }} degrés."
+    )
     centrale = entree.runtime_data
     client = await hass_client_no_auth()
     await poster(hass, client, GLOBAL, entrant(appelant=NUMERO_B))
@@ -1525,13 +1527,33 @@ async def test_informations_modele_rendu(hass, freezer, hass_client_no_auth):
 
 
 async def test_informations_vides(hass, freezer):
-    entree, _ = await preparer_sip(hass, freezer, informations="  ")
+    entree, _ = await preparer_sip(hass, freezer, informations_mode="expert", informations="  ")
+    assert entree.runtime_data.alerteur.texte_informations() == "Aucune information configurée."
+
+
+async def test_informations_en_lignes(hass, freezer):
+    hass.states.async_set("sensor.soc", "42")
+    entree, _ = await preparer_sip(
+        hass,
+        freezer,
+        informations_mode="lignes",
+        informations_lignes=[
+            {"entite": "sensor.soc", "phrase": "Batteries à {valeur} pour cent."}
+        ],
+    )
+    assert entree.runtime_data.alerteur.texte_informations() == "Batteries à 42 pour cent."
+
+
+async def test_informations_lignes_vides(hass, freezer):
+    entree, _ = await preparer_sip(
+        hass, freezer, informations_mode="lignes", informations_lignes=[]
+    )
     assert entree.runtime_data.alerteur.texte_informations() == "Aucune information configurée."
 
 
 @pytest.mark.parametrize("modele", ["Il fait {{ 19 + }} degrés.", "{{ 1 / 0 }}"])
 async def test_informations_modele_en_erreur(hass, freezer, caplog, modele):
-    entree, _ = await preparer_sip(hass, freezer, informations=modele)
+    entree, _ = await preparer_sip(hass, freezer, informations_mode="expert", informations=modele)
     assert entree.runtime_data.alerteur.texte_informations() == "Informations indisponibles."
     assert "Informations du menu entrant indisponibles" in caplog.text
 
@@ -1540,7 +1562,7 @@ async def test_menu_entrant_modele_en_erreur_decroche_quand_meme(
     hass, freezer, hass_client_no_auth
 ):
     stdin = async_mock_service(hass, "hassio", "addon_stdin")
-    await preparer_sip(hass, freezer, informations="{{ 1 / 0 }}")
+    await preparer_sip(hass, freezer, informations_mode="expert", informations="{{ 1 / 0 }}")
     client = await hass_client_no_auth()
     await poster(hass, client, GLOBAL, entrant(appelant=NUMERO_A))
     choix = commande_entrante(stdin).data["input"]["menu"]["choices"]
