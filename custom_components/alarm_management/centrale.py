@@ -48,6 +48,10 @@ from .codes import Personne, Resultat, Verificateur
 from .automatismes import Automatismes
 from .commandes import Commandes
 from .const import (
+    CANAL_APPEL,
+    CANAL_NOTIFICATION,
+    CONF_CANAUX,
+    CONF_RANG,
     CONF_ARRET_PERMIS,
     CONF_CODE,
     CONF_CONTRAINTE,
@@ -190,6 +194,8 @@ def _personnes(entry: ConfigEntry) -> list[Personne]:
             entite_personne=sous.data.get(CONF_ENTITE_PERSONNE),
             notify=sous.data.get(CONF_NOTIFY),
             telephone=sous.data.get(CONF_TELEPHONE),
+            rang=int(sous.data.get(CONF_RANG, 0)),
+            canaux=frozenset(sous.data.get(CONF_CANAUX, (CANAL_NOTIFICATION, CANAL_APPEL))),
         )
         for sous in entry.subentries.values()
         if sous.subentry_type == SOUS_ENTREE_PERSONNE

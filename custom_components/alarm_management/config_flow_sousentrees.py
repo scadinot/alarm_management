@@ -28,6 +28,10 @@ from homeassistant.helpers import (
 
 from .codes import code_valide, hacher, verifier
 from .const import (
+    CANAL_APPEL,
+    CANAL_NOTIFICATION,
+    CONF_CANAUX,
+    CONF_RANG,
     ACTIONS_TELECOMMANDE,
     CLASSES_INCENDIE,
     CONF_ACTIONS,
@@ -212,6 +216,10 @@ class PersonneFlow(ConfigSubentryFlow):
                 CONF_ENTITE_PERSONNE: existante.data[CONF_ENTITE_PERSONNE],
                 CONF_NOTIFY: existante.data[CONF_NOTIFY],
                 CONF_TELEPHONE: existante.data[CONF_TELEPHONE],
+                CONF_RANG: existante.data.get(CONF_RANG, 0),
+                CONF_CANAUX: list(
+                    existante.data.get(CONF_CANAUX, (CANAL_NOTIFICATION, CANAL_APPEL))
+                ),
             }
         else:
             suggestions = {}
@@ -247,6 +255,23 @@ class PersonneFlow(ConfigSubentryFlow):
                     )
                 ),
                 vol.Optional(CONF_TELEPHONE): _TEXTE,
+                vol.Required(CONF_RANG, default=0): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=9,
+                        step=1,
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_CANAUX, default=[CANAL_NOTIFICATION, CANAL_APPEL]
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[CANAL_NOTIFICATION, CANAL_APPEL],
+                        multiple=True,
+                        translation_key=CONF_CANAUX,
+                    )
+                ),
             }
         )
         return vol.Schema(champs)
@@ -328,6 +353,13 @@ class PersonneFlow(ConfigSubentryFlow):
             CONF_ENTITE_PERSONNE: _texte(saisie.get(CONF_ENTITE_PERSONNE)),
             CONF_NOTIFY: _texte(saisie.get(CONF_NOTIFY)),
             CONF_TELEPHONE: telephone,
+            CONF_RANG: int(saisie.get(CONF_RANG, 0)),
+            # Toujours dans l'ordre notification, appel.
+            CONF_CANAUX: [
+                canal
+                for canal in (CANAL_NOTIFICATION, CANAL_APPEL)
+                if canal in saisie.get(CONF_CANAUX, (CANAL_NOTIFICATION, CANAL_APPEL))
+            ],
         }
 
 

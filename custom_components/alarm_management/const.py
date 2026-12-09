@@ -20,6 +20,19 @@ CONF_PROPOSER_DEPART = "proposer_au_depart"
 CONF_MARCHE_AUTO = "marche_auto_minutes"
 CONF_HEURE_NUIT = "heure_nuit"
 CONF_ACTION_NUIT = "action_nuit"
+# Alertes et téléphone (lot 2).
+CONF_SIP_APP = "sip_app"
+CONF_SIP_DOMAINE = "sip_domaine"
+CONF_SIP_COMPTE = "sip_compte"
+CONF_SIP_WEBHOOK = "sip_webhook"
+CONF_SIP_ENREGISTREMENT = "sip_enregistrement"
+CONF_SECOURS = "secours"
+CONF_DELAI_APPEL = "delai_appel"
+CONF_DELAI_SUIVANT = "delai_suivant"
+CONF_SONNERIE = "sonnerie"
+CONF_DUREE_APPEL = "duree_appel"
+CONF_DUREE_ENTRANT = "duree_entrant"
+CONF_INFORMATIONS = "informations"
 
 # Clés internes de chaque mode.
 CONF_ACTIF = "actif"
@@ -40,6 +53,12 @@ CONF_ARRET_PERMIS = "arret_permis"
 CONF_ENTITE_PERSONNE = "entite_personne"
 CONF_NOTIFY = "notify"
 CONF_TELEPHONE = "telephone"
+CONF_RANG = "rang"
+CONF_CANAUX = "canaux"
+# Canaux d'alerte d'une personne (« sms » est réservé à la 0.2.1, non proposé).
+CANAL_NOTIFICATION = "notification"
+CANAL_APPEL = "appel"
+CANAL_SMS = "sms"
 
 # Clés des données de la sous-entrée « capteur » (le nom affiché est le titre).
 CONF_ENTITE = "entite"
@@ -116,4 +135,16 @@ OPTIONS_PAR_DEFAUT: dict[str, Any] = {
     CONF_MARCHE_AUTO: 0,
     CONF_HEURE_NUIT: None,
     CONF_ACTION_NUIT: ACTION_NUIT_PROPOSER,
+    CONF_SIP_APP: "",
+    CONF_SIP_DOMAINE: "",
+    CONF_SIP_COMPTE: 1,
+    CONF_SIP_WEBHOOK: "",
+    CONF_SIP_ENREGISTREMENT: None,
+    CONF_SECOURS: None,
+    CONF_DELAI_APPEL: 120,
+    CONF_DELAI_SUIVANT: 180,
+    CONF_SONNERIE: 30,
+    CONF_DUREE_APPEL: 60,
+    CONF_DUREE_ENTRANT: 300,
+    CONF_INFORMATIONS: "",
 }

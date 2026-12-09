@@ -1,13 +1,15 @@
 """Alarm Management : centrale d'alarme pour Home Assistant."""
 from __future__ import annotations
 
+import copy
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .centrale import Centrale
-from .const import DOMAIN
+from .const import DOMAIN, OPTIONS_PAR_DEFAUT
 from .frontend import async_register_panel, async_unregister_panel
 from .services import enregistrer_actions
 from .websocket import enregistrer_commandes
@@ -23,6 +25,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     elles retrouvent l'entrée à l'appel."""
     enregistrer_actions(hass)
     enregistrer_commandes(hass)
+    return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """1.1 -> 1.2 : complète les options des alertes (0.2.0) sans toucher aux présentes."""
+    if entry.version > 1:
+        return False
+    if entry.version == 1 and entry.minor_version < 2:
+        hass.config_entries.async_update_entry(
+            entry,
+            options={**copy.deepcopy(OPTIONS_PAR_DEFAUT), **entry.options},
+            minor_version=2,
+        )
     return True
 
 

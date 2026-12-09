@@ -72,6 +72,8 @@ class Personne:
     entite_personne: str | None
     notify: str | None
     telephone: str | None
+    rang: int = 0  # place dans la cascade d'appels ; 0 = hors cascade
+    canaux: frozenset[str] = frozenset({"notification", "appel"})
 
 
 @dataclass(frozen=True)
