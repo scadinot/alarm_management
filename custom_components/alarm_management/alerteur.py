@@ -163,7 +163,12 @@ class Alerteur:
         self._desabonnements.append(
             self._hass.bus.async_listen(EVENEMENT_ACTION, self._action_notification)
         )
-        self._reprogrammer()
+        echeance = self._alertes.prochaine_echeance()
+        if echeance is not None and echeance <= self._maintenant():
+            # Échéances passées pendant l'arrêt : traitées tout de suite.
+            self._executer(self._alertes.tic)
+        else:
+            self._reprogrammer()
 
     @callback
     def arreter(self) -> None:
@@ -436,9 +441,17 @@ class Alerteur:
             self.telephone.appeler(effet.cle, effet.contact, numero, effet.message, effet.priorite)
             return
         nom = personne.nom if personne is not None else effet.contact
-        message = f"Appel impossible vers {nom} (téléphone non configuré)"
-        self._centrale._journaliser(J_APPEL, message, masque=masque, alerte=effet.cle)
-        self._apres_echec(message, REPETITION_TELEPHONE, masque)
+        self._centrale._journaliser(
+            J_APPEL,
+            f"Appel impossible vers {nom} : téléphone non configuré",
+            masque=masque,
+            alerte=effet.cle,
+        )
+        self._apres_echec(
+            f"Téléphone non configuré (appel impossible vers {nom})",
+            REPETITION_TELEPHONE,
+            masque,
+        )
 
     def _lancer(
         self, service: str, donnees: dict[str, Any], echec: str, cle: str, masque: bool

@@ -228,6 +228,36 @@ async def test_acquitter_par_code(hass, freezer):
     assert centrale.machine.etat is Etat.DECLENCHEE  # la sirène continue
 
 
+async def test_acquitter_par_code_sous_contrainte(hass, freezer):
+    """Le code sous contrainte de l'action d'acquittement paraît un
+    acquittement par code ; l'alerte silencieuse part vers B."""
+    tous = capturer_tout(hass)
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+    await declencher(hass, centrale)
+    assert await centrale.async_acquitter(CONTRAINTE_A, "service")
+    await hass.async_block_till_done()
+    acquittees = [e for e in tous if e.event_type == f"{DOMAIN}_alert_acknowledged"]
+    assert [(e.data["par"], e.data["moyen"]) for e in acquittees] == [("A", "code")]
+    assert centrale.machine.etat is Etat.DECLENCHEE
+    assert centrale.etat_public()["alertes"] == []
+    assert "Alerte silencieuse" in services["mobile_app_b"][-1].data["message"]
+    assert len(services["mobile_app_a"]) == 1 and len(services["secours"]) == 1
+
+
+async def test_acquitter_sous_contrainte_sans_alerte(hass, freezer):
+    """Rien d'ouvert : faux, comme le code normal ; la contrainte est ouverte."""
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+    assert not await centrale.async_acquitter(CONTRAINTE_A, "service")
+    await hass.async_block_till_done()
+    assert centrale.dernier_refus is None
+    assert [o["categorie"] for o in centrale.alerteur.ouvertes(publiques=False)] == [
+        "contrainte"
+    ]
+    assert len(services["mobile_app_b"]) == 1 and services["mobile_app_a"] == []
+
+
 # --- Contrainte ------------------------------------------------------------------
 
 
@@ -366,6 +396,35 @@ async def test_rechargement_pendant_alerte(hass, freezer):
     ]
 
 
+async def test_echeance_passee_pendant_l_arret(hass, freezer):
+    """Spec § 11 : une échéance passée pendant l'arrêt s'exécute au retour, sans
+    rejouer l'ouverture."""
+    entree, services = await preparer(hass, freezer)
+    await declencher(hass, entree.runtime_data)
+    cle = entree.runtime_data.etat_public()["alertes"][0]["cle"]
+    assert await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+
+    freezer.tick(200)  # t0 + 200 s : l'appel de A et le rang 2 sont dus
+    assert await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    centrale = entree.runtime_data
+    assert [a["cle"] for a in centrale.etat_public()["alertes"]] == [cle]
+    (vers_b,) = services["mobile_app_b"]
+    assert vers_b.data["message"].startswith("Intrusion : Baie")
+    assert [e for e in centrale.journal.lire() if "téléphone non configuré" in e.message]
+    ouvertures = [
+        e
+        for e in centrale.journal.lire()
+        if e.alerte == cle and e.message.startswith("Intrusion : Baie")
+    ]
+    assert len(ouvertures) == 1
+    # Le secours : l'intrusion une seule fois (puis la chaîne, téléphone absent).
+    assert [m for m in messages(services["secours"]) if m.startswith("Intrusion")] == [
+        messages(services["secours"])[0]
+    ]
+
+
 async def test_service_notify_absent(hass, freezer):
     entree, services = await preparer(hass, freezer, notify_a="notify.inexistant")
     centrale = entree.runtime_data
@@ -390,7 +449,7 @@ async def test_service_notify_absent(hass, freezer):
         e for e in centrale.journal.lire() if "téléphone non configuré" in e.message
     ]
     assert messages(services["secours"])[-1] == (
-        "Chaîne d'alerte : appel impossible vers A (téléphone non configuré)"
+        "Chaîne d'alerte : téléphone non configuré (appel impossible vers A)"
     )
     prevenus = centrale.etat_public()["alertes"][0]["prevenus"]
     assert {"contact": "a", "canal": "appel"}.items() <= next(
