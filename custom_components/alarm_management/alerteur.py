@@ -700,6 +700,7 @@ class Alerteur:
             f"Notification impossible vers {nom}",
             effet.cle,
             masque,
+            contact=effet.contact,
         )
 
     def _envoyer_secours(self, effet: Secours, masque: bool) -> None:
@@ -752,25 +753,43 @@ class Alerteur:
         )
 
     def _lancer(
-        self, service: str, donnees: dict[str, Any], echec: str, cle: str, masque: bool
+        self,
+        service: str,
+        donnees: dict[str, Any],
+        echec: str,
+        cle: str,
+        masque: bool,
+        *,
+        contact: str | None = None,
     ) -> None:
-        """Appel du service ``notify`` en tâche suivie de l'entrée (jamais attendu)."""
+        """Appel du service ``notify`` en tâche suivie de l'entrée (jamais
+        attendu) ; ``contact`` : destinataire, revérifié au moment d'envoyer."""
         self._centrale._entry.async_create_task(
             self._hass,
-            self._async_envoyer(service, donnees, echec, cle, masque),
+            self._async_envoyer(service, donnees, echec, cle, masque, contact),
             f"{DOMAIN} notification",
             eager_start=False,
         )
 
     async def _async_envoyer(
-        self, service: str, donnees: dict[str, Any], echec: str, cle: str, masque: bool
+        self,
+        service: str,
+        donnees: dict[str, Any],
+        echec: str,
+        cle: str,
+        masque: bool,
+        contact: str | None = None,
     ) -> None:
         """Envois d'un même service un à un, dans l'ordre des effets : la fin
         d'alerte (même ``tag``) ne peut pas passer avant la notification
-        critique qu'elle remplace."""
+        critique qu'elle remplace. Un destinataire devenu auteur de la
+        contrainte pendant l'attente (il a saisi son code sous contrainte)
+        n'en reçoit rien."""
         verrou = self._verrous_envoi.setdefault(service, asyncio.Lock())
         try:
             async with verrou:
+                if contact is not None and self._alertes.auteur_de(cle, contact):
+                    return
                 await self._hass.services.async_call("notify", service, donnees, blocking=True)
         except Exception as err:  # noqa: BLE001 - service absent ou en erreur
             # La trace ne cite ni l'alerte ni son message.

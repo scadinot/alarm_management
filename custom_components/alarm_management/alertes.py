@@ -588,6 +588,16 @@ class Alertes:
             return []
         return self._fermer(alerte, maintenant, par=par, moyen=moyen, fin=True)
 
+    def auteur_de(self, cle: str, contact: str) -> bool:
+        """``contact`` est-il un auteur de la contrainte ouverte ``cle`` (donc
+        exclu de ses envois) ?"""
+        alerte = self._alertes.get(cle)
+        return (
+            alerte is not None
+            and alerte.categorie is Categorie.CONTRAINTE
+            and contact in alerte.auteurs
+        )
+
     def acquittables(self, contact: str | None, *, publiques: bool = False) -> list[str]:
         """Clés des alertes ouvertes qu'un code de ``contact`` acquitterait (même
         règle que ``acquitter`` : jamais une contrainte dont il est l'auteur ;

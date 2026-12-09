@@ -16,6 +16,7 @@ from pytest_homeassistant_custom_component.common import (
     async_mock_service,
 )
 
+from custom_components.alarm_management.codes import hacher
 from custom_components.alarm_management.const import DOMAIN
 from custom_components.alarm_management.machine import Etat, Mode
 from test_centrale import (
@@ -167,6 +168,42 @@ async def test_envois_d_un_service_dans_l_ordre(hass, freezer):
     alerteur._lancer("ordre", {"message": "fin"}, "échec", "k", False)
     await hass.async_block_till_done()
     assert recus == ["critique", "fin"]
+
+
+async def test_notification_en_attente_jamais_vers_un_auteur_de_la_contrainte(hass, freezer):
+    """Une notification de la contrainte attend le verrou de son service ; son
+    destinataire saisit entre-temps son propre code sous contrainte : il en
+    devient auteur, la notification ne part pas. Les autres la reçoivent."""
+    services_c = async_mock_service(hass, "notify", "mobile_app_c")
+    entree, services = await preparer(
+        hass,
+        freezer,
+        contact(
+            "c", "C", rang=2, notify="notify.mobile_app_c",
+            code=hacher("26481937"), contrainte=hacher("64193728"),
+        ),
+    )
+    centrale = entree.runtime_data
+    alerteur = centrale.alerteur
+    assert await centrale.async_acquitter(CONTRAINTE_A, "test") is False
+    await hass.async_block_till_done()
+    (cle,) = [o["cle"] for o in alerteur.ouvertes(publiques=False)]
+
+    verrou = alerteur._verrous_envoi.setdefault("mobile_app_c", asyncio.Lock())
+    await verrou.acquire()  # un envoi précédent vers C est en cours
+    alerteur._lancer(
+        "mobile_app_c", {"message": "envoi en attente"}, "échec", cle, True, contact="c"
+    )
+    alerteur._lancer(
+        "mobile_app_b", {"message": "envoi en attente"}, "échec", cle, True, contact="b"
+    )
+    # C sous contrainte : même réponse que son code normal (qui fermerait celle de A).
+    assert await centrale.async_acquitter("64193728", "test") is True
+    assert alerteur._alertes.auteur_de(cle, "c")
+    verrou.release()
+    await hass.async_block_till_done()
+    assert "envoi en attente" not in messages(services_c)
+    assert messages(services["mobile_app_b"]).count("envoi en attente") == 1
 
 
 async def test_echec_tardif_apres_fermeture_de_la_contrainte_visible(hass, freezer):
