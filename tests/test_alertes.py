@@ -435,3 +435,60 @@ def test_delai_appel_plus_long_que_suivant_appel_garde():
         ("Appeler", "a"),
         ("Notifier", "b"),
     ]
+
+
+# ------------------------------------- contrainte à plusieurs auteurs (ruling)
+
+C = Contact("c", "Chloé", 3, True, True)
+
+
+def test_seconde_contrainte_retire_son_auteur():
+    al = fabrique(contacts=[A, B, C])
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")  # b notifié (rang 2)
+    cle = al.ouvertes(publiques=False)[0]["cle"]
+    effets = al.contrainte(30.0, contact="b", par="Bruno", texte="t2")
+    assert AnnulerAppels(cle, "b") in effets
+    assert not [e for e in effets if isinstance(e, (Notifier, Appeler, Publier, Secours))]
+    assert all(e.masque for e in effets if isinstance(e, Inscrire))
+    contactes = {
+        e.contact
+        for t in range(30, 2000, 30)
+        for e in al.tic(float(t))
+        if isinstance(e, (Notifier, Appeler))
+    }
+    assert contactes == {"c"}
+    assert al.acquitter(cle, 2000.0, par="Bruno", contact="b", moyen=Moyen.BOUTON) == []
+    assert al.acquitter(cle, 2001.0, par="Anne", contact="a", moyen=Moyen.CODE) == []
+    effets = al.acquitter(cle, 2002.0, par="Chloé", contact="c", moyen=Moyen.TOUCHE)
+    assert [e.nom for e in effets if isinstance(e, Publier)] == ["alert_acknowledged", "alert_closed"]
+    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["c"]  # aucun auteur
+
+
+def test_seconde_contrainte_relance_sans_les_auteurs():
+    al = fabrique(contacts=[A, B, C])
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    for t in range(0, 2000, 30):
+        al.tic(float(t))
+    effets = al.contrainte(2000.0, contact="b", par="Bruno", texte="t2")
+    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["c"]
+
+
+def test_restauration_auteurs_et_ancienne_forme():
+    al = fabrique(contacts=[A, B, C])
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    al.contrainte(1.0, contact="b", par="Bruno", texte="t2")
+    donnees = json.loads(json.dumps(al.instantane()))
+    cle = donnees["alertes"][0]["cle"]
+    al2 = Alertes.restaurer(donnees, ReglagesAlertes(), [A, B, C], lambda t: "03:12")
+    assert al2.acquitter(cle, 2.0, par="Bruno", contact="b", moyen=Moyen.CODE) == []
+    assert al2.acquitter(cle, 2.0, par="Anne", contact="a", moyen=Moyen.CODE) == []
+    ancienne = json.loads(json.dumps(donnees))
+    del ancienne["alertes"][0]["auteurs"]
+    ancienne["alertes"][0]["auteur"] = "a"
+    al3 = Alertes.restaurer(ancienne, ReglagesAlertes(), [A, B, C], lambda t: "03:12")
+    assert al3.acquitter(cle, 2.0, par="Anne", contact="a", moyen=Moyen.CODE) == []
+    assert al3.acquitter(cle, 3.0, par="Bruno", contact="b", moyen=Moyen.CODE) != []
+    illisible = json.loads(json.dumps(donnees))
+    illisible["alertes"][0]["auteurs"] = "a"
+    al4 = Alertes.restaurer(illisible, ReglagesAlertes(), [A, B, C], lambda t: "03:12")
+    assert len(al4.ouvertes(publiques=False)) == 1

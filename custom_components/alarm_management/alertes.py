@@ -212,7 +212,9 @@ class _Alerte:
     message: str
     ouverte_a: float
     capteur: str | None = None
-    auteur: str | None = None  # contrainte : personne retirée de la cascade
+    # Contrainte : personnes qui ont saisi un code sous contrainte, retirées
+    # de la cascade et privées d'acquittement.
+    auteurs: list[str] = field(default_factory=list)
     tour: int = 1  # 1 = premier tour, 2 = second tour de la cascade
     rang: int = 0  # rang en cours de la cascade (0 = personne prévenue)
     appel_a: float | None = None  # prochain appel du rang en cours
@@ -228,7 +230,7 @@ class _Alerte:
             "message": self.message,
             "ouverte_a": self.ouverte_a,
             "capteur": self.capteur,
-            "auteur": self.auteur,
+            "auteurs": list(self.auteurs),
             "tour": self.tour,
             "rang": self.rang,
             "appel_a": self.appel_a,
@@ -247,7 +249,7 @@ class _Alerte:
             message=str(d.get("message", "")),
             ouverte_a=float(d["ouverte_a"]),
             capteur=d.get("capteur"),
-            auteur=d.get("auteur"),
+            auteurs=_auteurs(d),
             tour=int(d.get("tour", 1)),
             rang=int(d.get("rang", 0)),
             appel_a=_instant(d.get("appel_a")),
@@ -256,6 +258,16 @@ class _Alerte:
             secours=bool(d.get("secours", False)),
             terminee=bool(d.get("terminee", False)),
         )
+
+
+def _auteurs(d: Mapping[str, Any]) -> list[str]:
+    """Auteurs restaurés ; accepte l'ancienne forme (``auteur`` unique)."""
+    brut = d.get("auteurs", d.get("auteur"))
+    if isinstance(brut, str):
+        return [brut]
+    if isinstance(brut, list):
+        return [a for a in brut if isinstance(a, str)]
+    return []
 
 
 def _instant(valeur: Any) -> float | None:
@@ -314,7 +326,7 @@ class Alertes:
                 (a for a in self._alertes.values() if a.categorie is categorie), None
             )
             if existante is not None:
-                return self._fusionner(existante, texte, maintenant)
+                return self._fusionner(existante, texte, maintenant, auteur=auteur)
 
         alerte = _Alerte(
             cle=uuid.uuid4().hex,
@@ -322,7 +334,7 @@ class Alertes:
             message=texte,
             ouverte_a=maintenant,
             capteur=capteur,
-            auteur=auteur,
+            auteurs=[auteur] if auteur is not None else [],
         )
         effets: list[EffetAlerte] = [Inscrire(alerte.cle, texte, masque)]
         if not masque:
@@ -342,12 +354,18 @@ class Alertes:
         effets.append(Publier(EV_ALERTE_CLOSE, self._donnees_evenement(alerte)))
         return effets
 
-    def _fusionner(self, alerte: _Alerte, texte: str, maintenant: float) -> list[EffetAlerte]:
+    def _fusionner(
+        self, alerte: _Alerte, texte: str, maintenant: float, *, auteur: str | None
+    ) -> list[EffetAlerte]:
         """Nouvel événement d'une catégorie déjà ouverte : inscrit ; relance la
-        cascade (au nouveau message) si elle ne tourne plus."""
+        cascade (au nouveau message) si elle ne tourne plus. Un nouvel auteur
+        de contrainte est retiré de la cascade et ses appels annulés."""
         effets: list[EffetAlerte] = [
             Inscrire(alerte.cle, texte, alerte.categorie is Categorie.CONTRAINTE)
         ]
+        if auteur is not None and auteur not in alerte.auteurs:
+            alerte.auteurs.append(auteur)
+            effets.append(AnnulerAppels(alerte.cle, auteur))
         # Sans échéance (cascade finie, ou restaurée illisible), elle ne tourne plus.
         if not alerte.terminee and alerte.suivant_a is not None:
             return effets
@@ -377,19 +395,19 @@ class Alertes:
     # --------------------------------------------------------------- cascade
 
     def _rangs(self, alerte: _Alerte) -> list[int]:
-        """Rangs de la cascade (rang > 0), hors l'auteur d'une contrainte ; en
+        """Rangs de la cascade (rang > 0), hors les auteurs d'une contrainte ; en
         rodage, le premier seulement."""
         rangs = sorted(
-            {c.rang for c in self.contacts if c.rang > 0 and c.ident != alerte.auteur}
+            {c.rang for c in self.contacts if c.rang > 0 and c.ident not in alerte.auteurs}
         )
         return rangs[:1] if self.reglages.rodage else rangs
 
     def _membres(self, alerte: _Alerte, rang: int) -> list[Contact]:
-        """Personnes d'un rang, hors l'auteur d'une contrainte."""
+        """Personnes d'un rang, hors les auteurs d'une contrainte."""
         return [
             c
             for c in self.contacts
-            if rang > 0 and c.rang == rang and c.ident != alerte.auteur
+            if rang > 0 and c.rang == rang and c.ident not in alerte.auteurs
         ]
 
     def _lancer_rang(self, alerte: _Alerte, rang: int, maintenant: float) -> list[EffetAlerte]:
@@ -514,12 +532,13 @@ class Alertes:
         moyen: Moyen,
     ) -> list[EffetAlerte]:
         """Acquitte une alerte ouverte ; ``[]`` si elle est close ou inconnue,
-        ou si c'est une contrainte acquittée par son auteur ou par l'arrêt."""
+        ou si c'est une contrainte acquittée par l'un de ses auteurs ou par
+        l'arrêt."""
         alerte = self._alertes.get(cle)
         if alerte is None:
             return []
         if alerte.categorie is Categorie.CONTRAINTE and (
-            moyen is Moyen.ARRET or (contact is not None and contact == alerte.auteur)
+            moyen is Moyen.ARRET or (contact is not None and contact in alerte.auteurs)
         ):
             return []
         return self._fermer(alerte, maintenant, par=par, moyen=moyen, fin=True)
@@ -536,7 +555,8 @@ class Alertes:
         self, alerte: _Alerte, maintenant: float, *, par: str, moyen: Moyen, fin: bool
     ) -> list[EffetAlerte]:
         """Ferme une alerte acquittée ; ``fin`` : envoie la fin d'alerte aux
-        personnes déjà notifiées (et au secours s'il avait été prévenu)."""
+        personnes déjà notifiées, hors les auteurs d'une contrainte (et au
+        secours s'il avait été prévenu)."""
         del self._alertes[alerte.cle]
         heure = self.format_heure(maintenant)
         libelle = LIBELLES[alerte.categorie]
@@ -560,7 +580,7 @@ class Alertes:
         texte = self._texte(f"Alerte {libelle} acquittée par {par} à {heure}")
         notifies = {p.get("contact") for p in alerte.prevenus if p.get("canal") == "notification"}
         for c in self.contacts:
-            if c.notification and c.ident in notifies:
+            if c.notification and c.ident in notifies and c.ident not in alerte.auteurs:
                 effets.append(Notifier(alerte.cle, c.ident, libelle, texte, False, False))
         if alerte.secours:
             effets.append(Secours(alerte.cle, texte))
