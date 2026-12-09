@@ -181,6 +181,8 @@ class Alerteur:
         self._chaine: SurveillanceChaine | None = self._creer_chaine(options)
         self._demarre = False
         self._arrete = False
+        # Alertes restaurées : leurs appels perdus sont redemandés au démarrage.
+        self._reprendre_appels = False
         # Alertes « chaîne » à ouvrir après le lot en cours (envoi impossible).
         self._chaines: list[tuple[str, str]] = []
         self._minuterie: CALLBACK_TYPE | None = None
@@ -196,6 +198,7 @@ class Alerteur:
             self._contacts,
             heure_locale,
         )
+        self._reprendre_appels = True
 
     def instantane(self) -> dict[str, Any]:
         return self._alertes.instantane()
@@ -287,12 +290,29 @@ class Alerteur:
         if self._demarre or self._arrete:
             return
         self._demarre = True
+        reprendre, self._reprendre_appels = self._reprendre_appels, False
         echeance = self._alertes.prochaine_echeance()
-        if echeance is not None and echeance <= self._maintenant():
-            # Échéances passées pendant l'arrêt : traitées tout de suite.
-            self._executer(self._alertes.tic)
+        if reprendre or (echeance is not None and echeance <= self._maintenant()):
+            # Échéances passées pendant l'arrêt et appels perdus : tout de suite.
+            self._executer(lambda t: self._reprendre(t, appels=reprendre))
         else:
             self._reprogrammer()
+
+    def _reprendre(self, maintenant: float, *, appels: bool) -> list[EffetAlerte]:
+        """Reprise après un redémarrage (spec § 11) : les appels du rang en
+        cours demandés sans issue (en file ou en cours à l'arrêt, ce dernier
+        raccroché par ``async_demarrer_telephone``) sont redemandés, puis les
+        échéances passées s'exécutent. Un appel que ces échéances redemandent
+        n'est pas demandé deux fois ; sans téléphone, rien n'est redemandé."""
+        en_attente = (
+            self._alertes.appels_en_attente() if appels and self.telephone is not None else []
+        )
+        effets = self._alertes.tic(maintenant)
+        deja = {(e.cle, e.contact) for e in effets if isinstance(e, Appeler)}
+        ouvertes = {o["cle"] for o in self._alertes.ouvertes(publiques=False)}
+        return [
+            a for a in en_attente if a.cle in ouvertes and (a.cle, a.contact) not in deja
+        ] + effets
 
     @callback
     def arreter(self) -> None:

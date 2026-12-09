@@ -1102,12 +1102,53 @@ async def test_rechargement_pendant_appel_raccroche(hass, freezer):
 
     assert await hass.config_entries.async_reload(entree.entry_id)
     await hass.async_block_till_done()
-    assert commandes(stdin) == [("dial", sip(NUMERO_A)), ("hangup", sip(NUMERO_A))]
-    assert entree.runtime_data._instantane()["appel"] is None
-    # La cascade reprend : B au rang 2, appelé 120 s après sa notification.
+    # Raccroché, puis redemandé : l'appel interrompu n'a pas eu d'issue (§ 11).
+    assert commandes(stdin) == [
+        ("dial", sip(NUMERO_A)),
+        ("hangup", sip(NUMERO_A)),
+        ("dial", sip(NUMERO_A)),
+    ]
+    assert entree.runtime_data._instantane()["appel"]["contact"] == "a"
+    # La cascade reprend : B au rang 2, appelé 120 s après sa notification
+    # (l'appel redemandé de A finit à son raccrochage de sécurité).
     await avancer(hass, freezer, 60)  # t0 + 180 s : notification de B
-    await avancer(hass, freezer, 120)  # t0 + 300 s : appel de B
+    await avancer(hass, freezer, 30)  # t0 + 210 s : raccrochage de sécurité de A
+    assert commandes(stdin)[-1] == ("hangup", sip(NUMERO_A))
+    await avancer(hass, freezer, 90)  # t0 + 300 s : appel de B
     assert commandes(stdin)[-1] == ("dial", sip(NUMERO_B))
+
+
+async def test_rechargement_appels_en_file_redemandes(hass, freezer, hass_client_no_auth):
+    """Spec § 11 : la cascade reprend où elle en était ; les appels du rang en
+    cours demandés sans issue (en cours ou en file) sont redemandés."""
+    stdin = async_mock_service(hass, "hassio", "addon_stdin")
+    for nom in ("mobile_app_a", "mobile_app_c"):
+        async_mock_service(hass, "notify", nom)
+    hass.states.async_set(BAIE, "off")
+    entree = await installer(
+        hass,
+        capteur("baie", BAIE, "fenetre"),
+        contact("a", "A", rang=1, notify="notify.mobile_app_a", telephone=NUMERO_A),
+        contact("c", "C", rang=1, notify="notify.mobile_app_c", telephone=NUMERO_C),
+        rodage=False,
+        **OPTIONS_SIP,
+    )
+    await stabiliser(hass, freezer)
+    client = await hass_client_no_auth()
+    await declencher(hass, entree.runtime_data)
+    await avancer(hass, freezer, 120)  # A appelé, C en file
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+
+    assert await hass.config_entries.async_reload(entree.entry_id)
+    await hass.async_block_till_done()
+    # L'appel en cours est raccroché, puis redemandé ; C attend son tour.
+    assert commandes(stdin)[1:] == [("hangup", sip(NUMERO_A)), ("dial", sip(NUMERO_A))]
+    await poster(hass, client, webhook_appel(stdin[-1]), evenement("call_disconnected", 8))
+    assert commandes(stdin)[-1] == ("dial", sip(NUMERO_C))
+    # Une seule entrée d'appel par personne : l'issue vient sur celle d'avant.
+    prevenus = entree.runtime_data.etat_public()["alertes"][0]["prevenus"]
+    appels = [(p["contact"], p["issue"]) for p in prevenus if p["canal"] == "appel"]
+    assert appels == [("a", "sans_touche"), ("c", None)]
 
 
 async def test_sans_app_telephone_non_configure(hass, freezer):
