@@ -76,10 +76,18 @@ MEMOIRE = 200
 # webhook global : l'appel suivant n'y adopte aucun identifiant pendant ce
 # délai (son propre webhook le lie quand même).
 DELAI_ORPHELIN = 15
+# Un ``incoming_call`` déjà vu (doublon, fin tardive) est ignoré pendant ce
+# délai ; au-delà, le même ``internal_id`` est un nouvel appel (numérotation
+# reprise par ha-sip-ng après son redémarrage).
+DELAI_DOUBLON = 60
 # Numéro distant d'un événement (webhook global), par ordre de préférence ;
 # comparé au numéro composé sur ses derniers chiffres (0033…, +33…, 0…).
 CHAMPS_NUMERO = ("parsed_remote_uri", "parsed_caller", "remote_uri")
 CHIFFRES_COMPARES = 9
+
+
+def _valide(ident: Any) -> Any:
+    return ident if isinstance(ident, str | int) and not isinstance(ident, bool) else None
 
 
 def _identifiant(donnees: Mapping[str, Any]) -> Any:
@@ -87,7 +95,7 @@ def _identifiant(donnees: Mapping[str, Any]) -> Any:
     ident = donnees.get("internal_id")
     if ident is None:
         ident = donnees.get("call_id")
-    return ident if isinstance(ident, str | int) and not isinstance(ident, bool) else None
+    return _valide(ident)
 
 
 def _chiffres(valeur: Any) -> str:
@@ -188,7 +196,7 @@ class TelephoneSip:
         self._texte_informations = texte_informations
         self._entrant: _Entrant | None = None
         self._securite_entrant: CALLBACK_TYPE | None = None
-        self._entrants_vus: deque[Any] = deque(maxlen=MEMOIRE)
+        self._entrants_vus: dict[Any, float] = {}  # internal_id → instant (DELAI_DOUBLON)
         self._file: list[_Appel] = []
         self._en_cours: _Appel | None = None
         self._ordre = 0
@@ -551,8 +559,9 @@ class TelephoneSip:
     # ------------------------------------------------------ appels entrants
 
     def _evenement_entrant(self, donnees: dict[str, Any]) -> None:
-        """Événement d'un appel entrant reçu sur le webhook global."""
-        ident = _identifiant(donnees)
+        """Événement d'un appel entrant reçu sur le webhook global ; seul
+        l'``internal_id`` compte (``answer`` et ``hangup`` le reprennent)."""
+        ident = _valide(donnees.get("internal_id"))
         if ident is None:
             return  # sans identifiant, ni décroché ni raccrochage possibles
         if donnees.get("event") == "incoming_call":
@@ -569,20 +578,21 @@ class TelephoneSip:
     def _appel_entrant(self, ident: Any, donnees: dict[str, Any]) -> None:
         """Décroche un appelant connu si la ligne est libre ; un inconnu est
         refusé (inscrit une fois)."""
-        if ident in self._entrants_vus or (
+        if self._deja_vu(ident) or (
             self._entrant is not None and self._entrant.internal_id == ident
         ):
             return  # doublon, ou appel déjà traité
         numero = numero_distant(donnees)
         nom = self._appelant(numero)
         if nom is None:
-            self._entrants_vus.append(ident)
+            self._noter_vu(ident)
             fin = f"…{numero[-2:]}" if len(numero) >= 2 else "numéro masqué"
             self._journaliser(f"Appel entrant refusé ({fin})", None)
             return
         if self._en_cours is not None or self._entrant is not None or not self._slug:
-            # Ligne prise : pas de décroché (ha-sip-ng peut le renvoyer, il
-            # sera de nouveau examiné).
+            # Ligne prise : pas de décroché, ni plus tard (un doublon arrivé
+            # après la libération viserait un appel peut-être fini).
+            self._noter_vu(ident)
             return
         entrant = _Entrant(ident, nom, f"{PREFIXE_WEBHOOK}{uuid4().hex}")
         commande = self._answer(entrant)  # textes lus avant de prendre la ligne
@@ -621,7 +631,7 @@ class TelephoneSip:
         self._annuler_securite_entrant()
         webhook.async_unregister(self._hass, entrant.webhook)
         self._webhooks.discard(entrant.webhook)
-        self._entrants_vus.append(entrant.internal_id)
+        self._noter_vu(entrant.internal_id)
         self._entrant = None
         self._suivant()
 
@@ -653,6 +663,18 @@ class TelephoneSip:
             case "call_disconnected":
                 self._liberer(appel)
                 self._issue(appel, "sans_touche")
+
+    def _deja_vu(self, ident: Any) -> bool:
+        instant = self._entrants_vus.get(ident)
+        return instant is not None and self._maintenant() - instant < DELAI_DOUBLON
+
+    def _noter_vu(self, ident: Any) -> None:
+        """Appel entrant traité (refusé, ignoré ou fini) ; les anciens sont oubliés."""
+        maintenant = self._maintenant()
+        self._entrants_vus = {
+            i: t for i, t in self._entrants_vus.items() if maintenant - t < DELAI_DOUBLON
+        }
+        self._entrants_vus[ident] = maintenant
 
     def _noter_orphelin(self) -> None:
         self._orphelin_jusqu_a = self._maintenant() + DELAI_ORPHELIN

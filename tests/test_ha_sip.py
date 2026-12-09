@@ -876,8 +876,10 @@ async def test_entrant_pendant_appel_sortant_ignore(hass, stdin, rappels, client
     # L'appel d'alerte continue normalement.
     await poster(hass, client, webhook_appel(stdin[0]), evenement("dtmf_digit", digit="1"))
     assert rappels.touches == [("k1", "a")]
-    # Fin de l'appel d'alerte : l'appel entrant ignoré n'est pas décroché après coup.
+    # Fin de l'appel d'alerte : l'appel entrant ignoré n'est pas décroché après
+    # coup, même si son incoming_call revient.
     await poster(hass, client, webhook_appel(stdin[0]), evenement("call_disconnected"))
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_B))
     assert commandes(stdin) == [("dial", sip(NUMERO_A))]
     assert telephone.occupe is False
 
@@ -919,11 +921,27 @@ async def test_entrant_decroche_en_echec_libere_la_ligne(hass, rappels, client):
 
 
 async def test_entrant_sans_identifiant_ignore(hass, stdin, rappels, client):
+    """Seul l'``internal_id`` sert à ``answer`` : un ``call_id`` ne le remplace pas."""
     await demarre(hass, rappels)
     donnees = entrant()
     del donnees["internal_id"]
     await poster(hass, client, GLOBAL, donnees)
+    await poster(hass, client, GLOBAL, donnees | {"call_id": "appel-12"})
     assert stdin == [] and rappels.journal == []
+
+
+async def test_entrant_meme_identifiant_apres_le_delai(hass, freezer, stdin, rappels, client):
+    """ha-sip-ng redémarré reprend sa numérotation : passé le délai des
+    doublons, le même ``internal_id`` est un nouvel appel."""
+    await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=1))
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 1))
+    await poster(hass, client, GLOBAL, entrant(internal_id=1))  # doublon tardif
+    assert commandes(stdin) == [("answer", 1)]
+    await avancer(hass, freezer, 61)
+    await poster(hass, client, GLOBAL, entrant(internal_id=1, appelant=NUMERO_B))
+    assert commandes(stdin) == [("answer", 1), ("answer", 1)]
+    assert rappels.journal == [("Appel entrant de A", None), ("Appel entrant de B", None)]
 
 
 async def test_entrant_arret_annule_le_raccrochage_de_securite(
@@ -1154,6 +1172,13 @@ async def test_menu_entrant_modele_en_erreur_decroche_quand_meme(
     await poster(hass, client, GLOBAL, entrant(appelant=NUMERO_A))
     choix = commande_entrante(stdin).data["input"]["menu"]["choices"]
     assert choix["5"]["message"] == "Informations indisponibles."
+
+
+async def test_texte_etat_sans_dernier_evenement(hass, freezer):
+    entree, _ = await preparer_sip(hass, freezer)
+    centrale = entree.runtime_data
+    assert centrale.etat_public()["dernier_evenement"] is None
+    assert centrale.alerteur.texte_etat() == "Alarme arrêtée."
 
 
 async def test_texte_etat_marche_et_dernier_evenement(hass, freezer):
