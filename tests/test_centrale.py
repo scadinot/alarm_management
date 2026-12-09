@@ -270,6 +270,7 @@ async def test_marche_puis_intrusion_sirene(hass, freezer):
         "alarm_management_arming",
         "alarm_management_armed",
         "alarm_management_triggered",
+        "alarm_management_alert_opened",  # l'alerte d'intrusion (lot 2)
     ]
     assert centrale.etat_public()["dernier_evenement"]["type"] == "triggered"
 
@@ -277,7 +278,13 @@ async def test_marche_puis_intrusion_sirene(hass, freezer):
     await hass.async_block_till_done()
     assert centrale.machine.etat is Etat.ARRETEE
     assert ("siren.turn_off", {"entity_id": SIRENE}) in appels(services)
-    assert evenements[-1].data == {"par": "Marie", "entity_id": panneau}
+    arrets = [e for e in evenements if e.event_type == "alarm_management_disarmed"]
+    assert arrets[-1].data == {"par": "Marie", "entity_id": panneau}
+    # L'arrêt avec code acquitte l'alerte d'intrusion.
+    assert [e.event_type for e in evenements[-2:]] == [
+        "alarm_management_alert_acknowledged",
+        "alarm_management_alert_closed",
+    ]
 
 
 async def test_rodage_aucun_appel_sirene(hass, freezer):
@@ -445,9 +452,14 @@ async def test_contrainte_invisible_bus_et_etat_public(hass, freezer, caplog):
     assert normal[0] is True and normal[2]["etat"] == "disarmed"
     assert contrainte == []
 
-    # Journal : une seule entrée masquée, avec sa clé d'alerte, invisible à lire().
+    # Journal : l'alerte silencieuse (et, sans personne dans la cascade, son
+    # entrée « Aucune personne ») masquées, sous sa clé d'alerte, invisibles à lire().
     masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
-    assert len(masquees) == 1 and masquees[0].alerte
+    assert sorted(e.message.split(" :")[0] for e in masquees) == [
+        "Alerte silencieuse",
+        "Aucune personne dans la cascade",
+    ]
+    assert len({e.alerte for e in masquees}) == 1 and masquees[0].alerte
     assert all(not e.masque for e in centrale.journal.lire())
     assert "duress" not in traces(caplog) and "contrainte" not in traces(caplog).lower()
 
@@ -954,7 +966,7 @@ async def test_contrainte_arrete_meme_sans_droit_d_arret(hass, freezer):
     dernier = centrale.etat_public()["dernier_evenement"]
     assert dernier["type"] == "disarmed" and dernier["message"] == "Arrêt par Invité"
     masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
-    assert len(masquees) == 1 and masquees[0].alerte
+    assert len(masquees) == 2 and len({e.alerte for e in masquees}) == 1 and masquees[0].alerte
     assert all(not e.masque for e in centrale.journal.lire())
 
 

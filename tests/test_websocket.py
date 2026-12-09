@@ -15,9 +15,11 @@ from custom_components.alarm_management.machine import Mode
 from test_centrale import (
     BAIE,
     CODE_A,
+    CODE_B,
     CODE_FAUX,
     CONTRAINTE_A,
     EMPREINTE_A,
+    EMPREINTE_B,
     EMPREINTE_CONTRAINTE_A,
     PORTE,
     SIRENE,
@@ -477,3 +479,141 @@ async def test_ws_ne_montre_pas_la_contrainte(hass, freezer, hass_ws_client, cap
     texte = json.dumps(journal).lower()
     assert "contrainte" not in texte and "duress" not in texte
     assert CONTRAINTE_A not in journalise(caplog)
+
+
+async def test_ws_acquitter_code_faux_et_bon(hass, freezer, hass_ws_client, caplog):
+    from custom_components.alarm_management.alertes import Categorie
+
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A, EMPREINTE_CONTRAINTE_A))
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    client = await ouvrir(hass, hass_ws_client)
+
+    # Rien d'ouvert : code bon, mais rien à acquitter.
+    reponse = await client.envoyer("acquitter", code=CODE_A)
+    assert reponse["success"] and reponse["result"] == {"ok": False}
+
+    centrale.alerteur.ouvrir(Categorie.INTRUSION, "Intrusion : Porte")
+    await hass.async_block_till_done()
+    reponse = await client.envoyer("acquitter", code=CODE_FAUX)
+    assert not reponse["success"]
+    assert reponse["error"]["code"] == "code_faux"
+    assert reponse["error"]["message"] == "Code faux."
+    assert centrale.etat_public()["alertes"]
+    reponse = await client.envoyer("acquitter", code="")
+    assert reponse["error"]["code"] == "code_requis"
+
+    reponse = await client.envoyer("acquitter", code=CODE_A)
+    assert reponse["success"] and reponse["result"] == {"ok": True}
+    assert centrale.etat_public()["alertes"] == []
+    for code in (CODE_A, CODE_FAUX):
+        assert code not in journalise(caplog)
+
+
+async def test_ws_acquitter_contrainte_indiscernable(hass, freezer, hass_ws_client):
+    from custom_components.alarm_management.alertes import Categorie
+
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A, EMPREINTE_CONTRAINTE_A))
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    client = await ouvrir(hass, hass_ws_client)
+
+    async def scenario(code: str):
+        sans = (await client.envoyer("acquitter", code=code))["result"]
+        centrale.alerteur.ouvrir(Categorie.INTRUSION, "Intrusion : Porte")
+        await hass.async_block_till_done()
+        avec = (await client.envoyer("acquitter", code=code))["result"]
+        etat = (await client.envoyer("etat"))["result"]
+        return sans, avec, etat["alertes"], etat["chaine"]
+
+    normal = await scenario(CODE_A)
+    contrainte = await scenario(CONTRAINTE_A)
+    assert normal == contrainte
+    assert normal[:2] == ({"ok": False}, {"ok": True})
+    assert "contrainte" not in json.dumps(contrainte).lower()
+
+
+async def test_ws_etat_contient_alertes_sans_contrainte(hass, freezer, hass_ws_client):
+    from custom_components.alarm_management.alertes import Categorie
+
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A, EMPREINTE_CONTRAINTE_A))
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    client = await ouvrir(hass, hass_ws_client)
+    reponse = await client.envoyer("etat")
+    assert reponse["result"]["alertes"] == []
+    assert "operationnelle" in reponse["result"]["chaine"]
+
+    centrale.alerteur.ouvrir(Categorie.INTRUSION, "Intrusion : Porte")
+    await hass.async_block_till_done()
+    assert (await client.envoyer("acquitter", code=CONTRAINTE_A))["result"] == {"ok": True}
+    centrale.alerteur.ouvrir(Categorie.INCENDIE, "Incendie : Cuisine")
+    await hass.async_block_till_done()
+    etat = (await client.envoyer("etat"))["result"]
+    assert [a["categorie"] for a in etat["alertes"]] == ["incendie"]
+    assert "contrainte" not in json.dumps(etat).lower()
+    assert etat == attendu(entree)
+
+
+async def test_ws_essai_chaine(hass, freezer, hass_ws_client):
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    client = await ouvrir(hass, hass_ws_client)
+    with patch.object(entree.runtime_data.alerteur, "essai", return_value=True) as essai:
+        reponse = await client.envoyer("essai_chaine")
+    essai.assert_called_once_with(None)
+    assert reponse["success"] and reponse["result"] == {"ok": True}
+    with patch.object(entree.runtime_data.alerteur, "essai", return_value=False):
+        reponse = await client.envoyer("essai_chaine")
+    assert reponse["success"] and reponse["result"] == {"ok": False}
+
+
+async def test_ws_acquitter_ne_ferme_pas_une_contrainte(hass, freezer, hass_ws_client):
+    """Ruling 11 : le panneau (WebSocket) n'acquitte que les alertes publiques ;
+    l'action ``acknowledge`` garde la règle de la spec (le code d'une autre
+    personne ferme aussi la contrainte)."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    from custom_components.alarm_management.alertes import Categorie
+    from test_alerteur import contact
+
+    services = {
+        nom: async_mock_service(hass, "notify", nom)
+        for nom in ("mobile_app_a", "mobile_app_b", "secours")
+    }
+    entree = await installer(
+        hass,
+        contact(
+            "a", "A", rang=1, notify="notify.mobile_app_a",
+            code=EMPREINTE_A, contrainte=EMPREINTE_CONTRAINTE_A,
+        ),
+        contact("b", "B", rang=2, notify="notify.mobile_app_b", code=EMPREINTE_B),
+        secours="notify.secours",
+    )
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    client = await ouvrir(hass, hass_ws_client)
+
+    # Contrainte de A (comme le code normal : rien d'ouvert, faux).
+    assert (await client.envoyer("acquitter", code=CONTRAINTE_A))["result"] == {"ok": False}
+    centrale.alerteur.ouvrir(Categorie.FUITE, "Fuite d'eau : Cave")
+    await hass.async_block_till_done()
+
+    # B acquitte la fuite au panneau : la contrainte reste ouverte et masquée.
+    assert (await client.envoyer("acquitter", code=CODE_B))["result"] == {"ok": True}
+    await hass.async_block_till_done()
+    assert [o["categorie"] for o in centrale.alerteur.ouvertes(publiques=False)] == [
+        "contrainte"
+    ]
+    assert [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
+    assert not [e for e in centrale.journal.lire() if "silencieuse" in e.message.lower()]
+    secours = " ".join(a.data["message"] for a in services["secours"]).lower()
+    assert "silencieuse" not in secours and "contrainte" not in secours
+    etat = (await client.envoyer("etat"))["result"]
+    assert etat["alertes"] == [] and "contrainte" not in json.dumps(etat).lower()
+
+    # L'action acknowledge avec le code de B ferme la contrainte (spec § 5.4).
+    await hass.services.async_call(DOMAIN, "acknowledge", {"code": CODE_B}, blocking=True)
+    await hass.async_block_till_done()
+    assert centrale.alerteur.ouvertes(publiques=False) == []
+    assert not [e for e in centrale.journal.lire(avec_masques=True) if e.masque]

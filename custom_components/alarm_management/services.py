@@ -37,6 +37,8 @@ SCHEMA_ARM = vol.Schema(
     }
 )
 SCHEMA_DISARM = vol.Schema({vol.Required("code"): cv.string})
+SCHEMA_ACKNOWLEDGE = vol.Schema({vol.Required("code"): cv.string})
+SCHEMA_TEST_ALERT_CHAIN = vol.Schema({vol.Optional("personne"): cv.string})
 SCHEMA_VIDE = vol.Schema({})
 
 _RAISONS = frozenset(
@@ -68,6 +70,10 @@ def lever_refus(centrale: Centrale) -> NoReturn:
 
 def lever_essai_refuse() -> NoReturn:
     raise ServiceValidationError(translation_domain=DOMAIN, translation_key="essai_refuse")
+
+
+def _lever(cle: str) -> NoReturn:
+    raise ServiceValidationError(translation_domain=DOMAIN, translation_key=cle)
 
 
 async def _centrale(hass: HomeAssistant, appel: ServiceCall) -> Centrale:
@@ -113,7 +119,29 @@ def enregistrer_actions(hass: HomeAssistant) -> None:
         if not await (await _centrale(hass, appel)).async_essai_sirene():
             lever_essai_refuse()
 
+    async def acquitter(appel: ServiceCall) -> None:
+        centrale = await _centrale(hass, appel)
+        if await centrale.async_acquitter(appel.data["code"], SOURCE_SERVICE):
+            return
+        if centrale.dernier_refus:
+            lever_refus(centrale)
+        _lever("rien_a_acquitter")
+
+    async def essai_chaine(appel: ServiceCall) -> None:
+        centrale = await _centrale(hass, appel)
+        cible = None
+        if (nom := appel.data.get("personne", "").strip()):
+            cible = next((p for p in centrale.personnes if p.nom == nom), None)
+            if cible is None:
+                _lever("personne_inconnue")
+        if not centrale.alerteur.essai(cible):
+            _lever("essai_impossible")
+
     hass.services.async_register(DOMAIN, "arm", armer, schema=SCHEMA_ARM)
     hass.services.async_register(DOMAIN, "disarm", desarmer, schema=SCHEMA_DISARM)
     hass.services.async_register(DOMAIN, "skip_delay", passer_delai, schema=SCHEMA_VIDE)
     hass.services.async_register(DOMAIN, "test_siren", essai_sirene, schema=SCHEMA_VIDE)
+    hass.services.async_register(DOMAIN, "acknowledge", acquitter, schema=SCHEMA_ACKNOWLEDGE)
+    hass.services.async_register(
+        DOMAIN, "test_alert_chain", essai_chaine, schema=SCHEMA_TEST_ALERT_CHAIN
+    )

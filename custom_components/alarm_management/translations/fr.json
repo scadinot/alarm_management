@@ -68,6 +68,38 @@
               "heure_nuit": "Vide = pas de mise en marche Nuit."
             }
           },
+          "alertes": {
+            "name": "Alertes et téléphone",
+            "description": "Délais et durées en secondes. Les appels passent par l'add-on SIP de HA.",
+            "data": {
+              "sip_app": "Identifiant de l'add-on SIP",
+              "sip_domaine": "Domaine SIP",
+              "sip_compte": "Numéro de compte SIP",
+              "sip_webhook": "Webhook des appels entrants",
+              "sip_enregistrement": "Capteur d'enregistrement",
+              "secours": "Service de notification de secours",
+              "delai_appel": "Délai avant le premier appel",
+              "delai_suivant": "Délai avant la personne suivante",
+              "sonnerie": "Durée de sonnerie",
+              "duree_appel": "Durée maximale d'un appel",
+              "duree_entrant": "Durée maximale d'un appel entrant",
+              "informations": "Message d'informations"
+            },
+            "data_description": {
+              "sip_app": "Identifiant de l'add-on SIP, par exemple c7744bff_ha-sip-ng.",
+              "sip_domaine": "Domaine du fournisseur SIP.",
+              "sip_compte": "Numéro du compte (1 à 9) utilisé pour appeler.",
+              "sip_webhook": "Identifiant du webhook qui reçoit les appels entrants : lettres, chiffres, - et _.",
+              "sip_enregistrement": "Capteur qui indique si le compte SIP est enregistré.",
+              "secours": "Par exemple notify.notification_free. Utilisé quand un appel est impossible.",
+              "delai_appel": "Secondes entre l'alerte et le premier appel ; 0 à 3600.",
+              "delai_suivant": "Secondes avant d'appeler la personne suivante ; 0 à 3600.",
+              "sonnerie": "Secondes de sonnerie ; 10 à 120.",
+              "duree_appel": "Secondes ; 20 à 300.",
+              "duree_entrant": "Secondes ; un appel entrant décroché (menu vocal en lecture seule) est raccroché au bout de cette durée si l'appelant n'a pas raccroché ; 60 à 1800.",
+              "informations": "Modèle facultatif lu à la personne qui décroche."
+            }
+          },
           "rodage": {
             "name": "Rodage",
             "data": {
@@ -79,6 +111,10 @@
           }
         }
       }
+    },
+    "error": {
+      "webhook_invalide": "L'identifiant ne peut contenir que des lettres, des chiffres, - et _.",
+      "modele_invalide": "Le modèle n'est pas valide."
     }
   },
   "config_subentries": {
@@ -98,14 +134,18 @@
             "arret_permis": "Peut arrêter l'alarme",
             "entite_personne": "Personne liée",
             "notify": "Service de notification",
-            "telephone": "Numéro de téléphone"
+            "telephone": "Numéro de téléphone",
+            "rang": "Rang dans la cascade d'appels",
+            "canaux": "Canaux d'alerte"
           },
           "data_description": {
             "code": "4 à 12 chiffres. Laisser vide pour un contact à prévenir, sans droit de commande.",
             "contrainte": "Facultatif. Arrête exactement comme le code normal et n'inscrit qu'une entrée masquée au journal. Personne n'est prévenu en 0.1.0 : l'alerte discrète aux autres personnes arrive avec le lot 2.",
             "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
             "notify": "Par exemple notify.mobile_app_telephone.",
-            "telephone": "Numéro français ou international, enregistré au format 0033…."
+            "telephone": "Numéro français ou international, enregistré au format 0033….",
+            "rang": "0 = hors cascade ; sinon 1 est appelé en premier.",
+            "canaux": "Comment cette personne est alertée."
           }
         },
         "reconfigure": {
@@ -118,14 +158,18 @@
             "entite_personne": "Personne liée",
             "notify": "Service de notification",
             "telephone": "Numéro de téléphone",
-            "supprimer_contrainte": "Supprimer le code sous contrainte"
+            "supprimer_contrainte": "Supprimer le code sous contrainte",
+            "rang": "Rang dans la cascade d'appels",
+            "canaux": "Canaux d'alerte"
           },
           "data_description": {
             "code": "Laisser vide pour garder le code actuel.",
             "contrainte": "Laisser vide pour garder le code sous contrainte actuel.",
             "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
             "notify": "Par exemple notify.mobile_app_telephone.",
-            "telephone": "Numéro français ou international, enregistré au format 0033…."
+            "telephone": "Numéro français ou international, enregistré au format 0033….",
+            "rang": "0 = hors cascade ; sinon 1 est appelé en premier.",
+            "canaux": "Comment cette personne est alertée."
           }
         }
       },
@@ -338,6 +382,12 @@
         "night": "Nuit",
         "vacation": "Vacances"
       }
+    },
+    "canaux": {
+      "options": {
+        "notification": "Notification",
+        "appel": "Appel"
+      }
     }
   },
   "entity": {
@@ -350,16 +400,25 @@
       },
       "prete_armed_vacation": {
         "name": "Prête — Vacances"
+      },
+      "chaine": {
+        "name": "Chaîne d'alerte opérationnelle"
       }
     },
     "sensor": {
       "dernier_evenement": {
         "name": "Dernier événement"
+      },
+      "alerte_en_cours": {
+        "name": "Alerte en cours"
       }
     },
     "button": {
       "essai_sirene": {
         "name": "Essai de sirène"
+      },
+      "essai_chaine": {
+        "name": "Essai de la chaîne d'alerte"
       }
     }
   },
@@ -396,6 +455,15 @@
     },
     "pas_de_centrale": {
       "message": "Alarm Management n'est pas chargé."
+    },
+    "rien_a_acquitter": {
+      "message": "Aucune alerte ouverte à acquitter."
+    },
+    "personne_inconnue": {
+      "message": "Personne inconnue : aucun nom ne correspond."
+    },
+    "essai_impossible": {
+      "message": "Essai de la chaîne impossible : un essai est déjà en cours, ou personne n'est joignable."
     }
   },
   "services": {
@@ -438,6 +506,26 @@
     "test_siren": {
       "name": "Essai de sirène",
       "description": "Fait sonner les sirènes 2 secondes."
+    },
+    "acknowledge": {
+      "name": "Acquitter",
+      "description": "Acquitte les alertes ouvertes avec un code.",
+      "fields": {
+        "code": {
+          "name": "Code",
+          "description": "Code de la personne qui acquitte."
+        }
+      }
+    },
+    "test_alert_chain": {
+      "name": "Essai de la chaîne d'alerte",
+      "description": "Envoie une notification et un appel d'essai à la première personne de la cascade, ou à la personne nommée.",
+      "fields": {
+        "personne": {
+          "name": "Personne",
+          "description": "Nom de la personne à essayer (vide = première de la cascade)."
+        }
+      }
     }
   }
 }

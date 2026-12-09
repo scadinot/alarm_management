@@ -243,6 +243,32 @@ async def ws_desarmer(
 
 
 @websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/acquitter", vol.Required("code"): CODE}
+)
+@websocket_api.async_response
+async def ws_acquitter(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Acquittement par code des alertes publiques ouvertes (jamais une
+    contrainte : ruling 11, seule l'action ``acknowledge`` la ferme par code).
+
+    Un code de contrainte répond comme le code normal de la même personne."""
+    if (entree := _entree(hass)) is None:
+        _erreur(connection, msg["id"], PAS_DE_CENTRALE)
+        return
+    if not peut_commander(hass, connection.user, entree.entry_id):
+        _erreur(connection, msg["id"], NON_AUTORISE)
+        return
+    centrale = entree.runtime_data
+    if await centrale.async_acquitter(msg["code"], SOURCE_PANNEAU, publiques=True):
+        connection.send_result(msg["id"], {"ok": True})
+    elif centrale.dernier_refus is not None:
+        _refuser(connection, msg["id"], centrale)
+    else:
+        connection.send_result(msg["id"], {"ok": False})
+
+
+@websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/exclure",
         vol.Required("capteur"): str,
@@ -282,6 +308,19 @@ async def ws_essai_sirene(
         _erreur(connection, msg["id"], ESSAI_REFUSE)
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/essai_chaine"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_essai_chaine(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Essai de la chaîne d'alerte vers le premier rang (administrateur)."""
+    if (entree := _entree(hass)) is None:
+        _erreur(connection, msg["id"], PAS_DE_CENTRALE)
+        return
+    connection.send_result(msg["id"], {"ok": entree.runtime_data.alerteur.essai(None)})
+
+
 COMMANDES = (
     ws_etat,
     ws_abonner,
@@ -290,6 +329,8 @@ COMMANDES = (
     ws_desarmer,
     ws_exclure,
     ws_essai_sirene,
+    ws_acquitter,
+    ws_essai_chaine,
 )
 
 

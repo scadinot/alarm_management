@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from unittest.mock import patch
+
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -230,6 +232,49 @@ async def test_bouton_essai_refuse_pendant_une_vraie_sirene(hass, freezer):
 async def test_entites_desabonnees_au_dechargement(hass, freezer):
     entree = await installer(hass)
     centrale = entree.runtime_data
-    assert len(centrale._ecouteurs) == 6  # panneau, 3 « Prête », dernier événement, bouton
+    assert len(centrale._ecouteurs) == 9  # panneau, 3 « Prête », chaîne, dernier événement, alerte en cours, 2 boutons
     await hass.config_entries.async_unload(entree.entry_id)
     assert len(centrale._ecouteurs) == 0
+
+
+async def test_capteur_alerte_en_cours(hass, freezer):
+    from custom_components.alarm_management.alertes import Categorie
+
+    entree = await installer(
+        hass, personne("marie", "Marie", EMPREINTE_A, EMPREINTE_CONTRAINTE_A)
+    )
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    capteur_alerte = entite(hass, entree, "sensor", "alerte_en_cours")
+    assert hass.states.get(capteur_alerte).state == "Aucune"
+
+    centrale.alerteur.ouvrir(Categorie.INTRUSION, "Intrusion : Porte à 10:00")
+    await hass.async_block_till_done()
+    etat = hass.states.get(capteur_alerte)
+    assert etat.state == "Intrusion"
+    assert {"ouverte_a", "tour", "rang", "prevenus"} <= set(etat.attributes)
+
+    assert await centrale.async_acquitter(CODE_A, "panneau")
+    await hass.async_block_till_done()
+    assert hass.states.get(capteur_alerte).state == "Aucune"
+
+    # Une contrainte n'est jamais visible : l'état reste « Aucune ».
+    assert not await centrale.async_acquitter(CONTRAINTE_A, "panneau")
+    await hass.async_block_till_done()
+    etat = hass.states.get(capteur_alerte)
+    assert etat.state == "Aucune"
+    sortie = json.dumps({"s": etat.state, "a": dict(etat.attributes)}, default=str).lower()
+    assert "contrainte" not in sortie
+
+
+async def test_bouton_essai_chaine(hass, freezer):
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    bouton = entite(hass, entree, "button", "essai_chaine")
+    with patch.object(entree.runtime_data.alerteur, "essai", return_value=True) as essai:
+        await appeler(hass, "button", "press", entity_id=bouton)
+    essai.assert_called_once_with(None)
+    with patch.object(entree.runtime_data.alerteur, "essai", return_value=False):
+        with pytest.raises(ServiceValidationError) as erreur:
+            await appeler(hass, "button", "press", entity_id=bouton)
+    assert erreur.value.translation_key == "essai_refuse"

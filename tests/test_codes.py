@@ -104,6 +104,14 @@ def test_blocage_par_source_isolee():
     assert v.verifier("sms:0033600000000", "1111", 611.0).personne is not None
 
 
+def test_vient_de_bloquer_au_cinquieme_essai_seulement():
+    v = Verificateur([personne(code="1111")])
+    drapeaux = [v.verifier("service", "0000", float(i)).vient_de_bloquer for i in range(6)]
+    assert drapeaux == [False, False, False, False, True, False]
+    s = "clavier:00:11"  # jamais bloqué
+    assert not any(v.verifier(s, "0000", float(i)).vient_de_bloquer for i in range(6))
+
+
 def test_blocage_ne_revele_pas_le_code():
     v = Verificateur([personne(code="1111")])
     for i in range(5):

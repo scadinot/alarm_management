@@ -1,6 +1,7 @@
 """Tests de l'assistant de configuration, des options et des sous-entrées."""
 from __future__ import annotations
 
+import copy
 import json
 from types import MappingProxyType
 
@@ -121,6 +122,7 @@ async def test_options_ecrit_toutes_les_cles(hass, entree):
                 "heure_nuit": "22:30:00",
                 "action_nuit": "armer",
             },
+            "alertes": {},
             "rodage": {"rodage": False},
         },
     )
@@ -155,7 +157,7 @@ async def test_options_heure_nuit_vide(hass, entree):
     assert _defaut(result["data_schema"], "armed_away_delai_sortie") == 60
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {"modes": {}, "sirene": {}, "surveillance": {}, "automatismes": {}, "rodage": {}},
+        {"modes": {}, "sirene": {}, "surveillance": {}, "automatismes": {}, "alertes": {}, "rodage": {}},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert dict(entree.options) == OPTIONS_PAR_DEFAUT
@@ -1107,6 +1109,7 @@ async def test_options_sirene_switch_acceptee(hass, entree):
             "sirene": {"sirenes": ["siren.entree", "switch.sirene_garage"]},
             "surveillance": {},
             "automatismes": {},
+            "alertes": {},
             "rodage": {},
         },
     )
@@ -1211,3 +1214,118 @@ async def test_nom_requis(hass, entree):
         assert result["type"] is FlowResultType.FORM, type_
         assert result["errors"] == {"nom": "nom_requis"}, type_
     assert not entree.subentries
+
+
+# --- Alertes et téléphone (lot 2) ------------------------------------------------
+
+ALERTES = {
+    "sip_app": "c7744bff_ha-sip-ng",
+    "sip_domaine": "sip-domain.io",
+    "sip_compte": 1,
+    "sip_webhook": "ha_sip_abc",
+    "sip_enregistrement": "sensor.ha_sip_registration_1",
+    "secours": "notify.notification_free",
+    "delai_appel": 120,
+    "delai_suivant": 180,
+    "sonnerie": 30,
+    "duree_appel": 60,
+    "duree_entrant": 300,
+    "informations": "Il fait {{ 20 }} degrés.",
+}
+
+
+async def _options_alertes(hass, entree, alertes):
+    entree.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entree.entry_id)
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {"modes": {}, "sirene": {}, "surveillance": {}, "automatismes": {},
+         "alertes": alertes, "rodage": {}},
+    )
+
+
+async def test_options_alertes_enregistrees(hass, entree):
+    result = await _options_alertes(hass, entree, dict(ALERTES))
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    for cle, valeur in ALERTES.items():
+        assert entree.options[cle] == valeur, cle
+    assert isinstance(entree.options["sip_compte"], int)
+
+
+async def test_options_webhook_invalide(hass, entree):
+    result = await _options_alertes(hass, entree, {**ALERTES, "sip_webhook": "ha sip!"})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"sip_webhook": "webhook_invalide"}
+    assert entree.options["sip_webhook"] == ""
+
+
+async def test_options_modele_invalide(hass, entree):
+    result = await _options_alertes(hass, entree, {**ALERTES, "informations": "{{ 1 +"})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"informations": "modele_invalide"}
+    assert entree.options["informations"] == ""
+
+
+async def test_personne_rang_et_canaux(hass, entree):
+    entree.add_to_hass(hass)
+    result = await _sous_entree(
+        hass, entree, "personne", {"nom": "A", "rang": 1, "canaux": ["appel"]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (personne,) = _sous_entrees(entree, "personne")
+    assert personne.data["rang"] == 1
+    assert personne.data["canaux"] == ["appel"]
+    formulaire, result = await _reconfigurer(hass, entree, personne, {"nom": "A"})
+    schema = formulaire["data_schema"]
+    assert _suggere(schema, "rang") == 1
+    assert _suggere(schema, "canaux") == ["appel"]
+    # Défauts : hors cascade, les deux canaux.
+    assert result["type"] is FlowResultType.ABORT
+    personne = entree.subentries[personne.subentry_id]
+    assert personne.data["rang"] == 0
+    assert personne.data["canaux"] == ["notification", "appel"]
+
+
+async def test_migration_complete_les_options(hass):
+    nouvelles = {
+        "sip_app", "sip_domaine", "sip_compte", "sip_webhook", "sip_enregistrement",
+        "secours", "delai_appel", "delai_suivant", "sonnerie", "duree_appel",
+        "duree_entrant", "informations",
+    }
+    anciennes = {
+        cle: valeur
+        for cle, valeur in copy.deepcopy(OPTIONS_PAR_DEFAUT).items()
+        if cle not in nouvelles
+    }
+    anciennes["seuil_pile"] = 33
+    entree = MockConfigEntry(
+        domain=DOMAIN, data={}, options=anciennes, unique_id=DOMAIN,
+        version=1, minor_version=1,
+    )
+    entree.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    assert entree.minor_version == 2
+    assert entree.options["delai_appel"] == 120
+    assert entree.options["seuil_pile"] == 33
+    assert set(OPTIONS_PAR_DEFAUT) <= set(entree.options)
+
+
+def test_libelle_duree_maximale_appel_entrant():
+    """Relecture finale : ``duree_entrant`` est la durée maximale d'un appel
+    entrant (raccrochage de sécurité), pas une fenêtre après une alerte."""
+    from pathlib import Path
+
+    racine = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    attendus = {
+        "strings.json": ("Maximum incoming call duration", "hung up"),
+        "translations/en.json": ("Maximum incoming call duration", "hung up"),
+        "translations/fr.json": ("Durée maximale d'un appel entrant", "raccroch"),
+    }
+    for fichier, (libelle, aide) in attendus.items():
+        alertes = json.loads((racine / fichier).read_text(encoding="utf-8"))["options"]["step"][
+            "init"
+        ]["sections"]["alertes"]
+        assert alertes["data"]["duree_entrant"] == libelle, fichier
+        texte = alertes["data_description"]["duree_entrant"]
+        assert aide in texte and "alert" not in texte.lower(), fichier

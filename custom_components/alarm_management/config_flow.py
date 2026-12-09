@@ -8,6 +8,7 @@ les personnes, capteurs, télécommandes et claviers s'ajoutent en sous-entrées
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -19,8 +20,10 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
+from homeassistant.exceptions import TemplateError
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
+from homeassistant.helpers.template import Template
 
 from .config_flow_sousentrees import (
     CapteurFlow,
@@ -33,18 +36,30 @@ from .const import (
     ACTION_NUIT_PROPOSER,
     CONF_ACTIF,
     CONF_ACTION_NUIT,
+    CONF_DELAI_APPEL,
     CONF_DELAI_ENTREE,
     CONF_DELAI_SORTIE,
+    CONF_DELAI_SUIVANT,
+    CONF_DUREE_APPEL,
+    CONF_DUREE_ENTRANT,
     CONF_DUREE_PANIQUE,
     CONF_DUREE_SIRENE,
     CONF_FENETRE_GROUPE,
     CONF_HEURE_NUIT,
+    CONF_INFORMATIONS,
     CONF_MARCHE_AUTO,
     CONF_MODES,
     CONF_PROPOSER_DEPART,
     CONF_RODAGE,
+    CONF_SECOURS,
     CONF_SEUIL_PILE,
+    CONF_SIP_APP,
+    CONF_SIP_COMPTE,
+    CONF_SIP_DOMAINE,
+    CONF_SIP_ENREGISTREMENT,
+    CONF_SIP_WEBHOOK,
     CONF_SIRENES,
+    CONF_SONNERIE,
     CONF_SUPERVISION,
     DOMAIN,
     OPTIONS_PAR_DEFAUT,
@@ -61,13 +76,17 @@ SECTION_MODES = "modes"
 SECTION_SIRENE = "sirene"
 SECTION_SURVEILLANCE = "surveillance"
 SECTION_AUTOMATISMES = "automatismes"
+SECTION_ALERTES = "alertes"
 SECTION_RODAGE = "rodage"
+
+_IDENTIFIANT_WEBHOOK = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class AlarmManagementConfigFlow(ConfigFlow, domain=DOMAIN):
     """Crée l'unique entrée avec les options par défaut."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -113,12 +132,26 @@ def _nombre(maximum: int, unite: str) -> selector.NumberSelector:
     )
 
 
+def _nombre_plage(minimum: int, maximum: int, unite: str | None) -> selector.NumberSelector:
+    config: dict[str, Any] = {
+        "min": minimum,
+        "max": maximum,
+        "step": 1,
+        "mode": selector.NumberSelectorMode.BOX,
+    }
+    if unite:
+        config["unit_of_measurement"] = unite
+    return selector.NumberSelector(selector.NumberSelectorConfig(**config))
+
+
 def _cle_mode(mode: Mode, cle: str) -> str:
     """Clé d'un réglage de mode dans le formulaire (``armed_away_delai_sortie``)."""
     return f"{mode.value}_{cle}"
 
 
-def _schema_options(options: dict[str, Any]) -> vol.Schema:
+def _schema_options(
+    options: dict[str, Any], services_notify: list[str]
+) -> vol.Schema:
     """Formulaire d'options, valeurs actuelles en défaut."""
     modes = options[CONF_MODES]
     booleen = selector.BooleanSelector()
@@ -204,6 +237,67 @@ def _schema_options(options: dict[str, Any]) -> vol.Schema:
                 ),
                 {"collapsed": True},
             ),
+            vol.Required(SECTION_ALERTES): section(
+                vol.Schema(
+                    {
+                        vol.Optional(
+                            CONF_SIP_APP,
+                            description={"suggested_value": options[CONF_SIP_APP]},
+                        ): selector.TextSelector(),
+                        vol.Optional(
+                            CONF_SIP_DOMAINE,
+                            description={"suggested_value": options[CONF_SIP_DOMAINE]},
+                        ): selector.TextSelector(),
+                        vol.Required(
+                            CONF_SIP_COMPTE, default=options[CONF_SIP_COMPTE]
+                        ): _nombre_plage(1, 9, None),
+                        vol.Optional(
+                            CONF_SIP_WEBHOOK,
+                            description={"suggested_value": options[CONF_SIP_WEBHOOK]},
+                        ): selector.TextSelector(),
+                        vol.Optional(
+                            CONF_SIP_ENREGISTREMENT,
+                            description={
+                                "suggested_value": options[CONF_SIP_ENREGISTREMENT]
+                            },
+                        ): selector.EntitySelector(
+                            selector.EntitySelectorConfig(domain="sensor")
+                        ),
+                        vol.Optional(
+                            CONF_SECOURS,
+                            description={"suggested_value": options[CONF_SECOURS]},
+                        ): selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=[f"notify.{service}" for service in services_notify],
+                                custom_value=True,
+                                mode=selector.SelectSelectorMode.DROPDOWN,
+                            )
+                        ),
+                        vol.Required(
+                            CONF_DELAI_APPEL, default=options[CONF_DELAI_APPEL]
+                        ): _nombre_plage(0, 3600, "s"),
+                        vol.Required(
+                            CONF_DELAI_SUIVANT, default=options[CONF_DELAI_SUIVANT]
+                        ): _nombre_plage(0, 3600, "s"),
+                        vol.Required(
+                            CONF_SONNERIE, default=options[CONF_SONNERIE]
+                        ): _nombre_plage(10, 120, "s"),
+                        vol.Required(
+                            CONF_DUREE_APPEL, default=options[CONF_DUREE_APPEL]
+                        ): _nombre_plage(20, 300, "s"),
+                        vol.Required(
+                            CONF_DUREE_ENTRANT, default=options[CONF_DUREE_ENTRANT]
+                        ): _nombre_plage(60, 1800, "s"),
+                        vol.Optional(
+                            CONF_INFORMATIONS,
+                            description={"suggested_value": options[CONF_INFORMATIONS]},
+                        ): selector.TextSelector(  # TemplateSelector refuserait lui-même, sans notre erreur
+                            selector.TextSelectorConfig(multiline=True)
+                        ),
+                    }
+                ),
+                {"collapsed": True},
+            ),
             vol.Required(SECTION_RODAGE): section(
                 vol.Schema(
                     {vol.Required(CONF_RODAGE, default=options[CONF_RODAGE]): booleen}
@@ -219,6 +313,7 @@ def _options_depuis_saisie(saisie: dict[str, Any]) -> dict[str, Any]:
     sirene = saisie[SECTION_SIRENE]
     surveillance = saisie[SECTION_SURVEILLANCE]
     automatismes = saisie[SECTION_AUTOMATISMES]
+    alertes = saisie[SECTION_ALERTES]
     heure = automatismes.get(CONF_HEURE_NUIT) or None
     return {
         CONF_RODAGE: bool(saisie[SECTION_RODAGE][CONF_RODAGE]),
@@ -241,11 +336,24 @@ def _options_depuis_saisie(saisie: dict[str, Any]) -> dict[str, Any]:
         # Le sélecteur d'heure renvoie HH:MM:SS ; on garde HH:MM.
         CONF_HEURE_NUIT: heure[:5] if heure else None,
         CONF_ACTION_NUIT: automatismes[CONF_ACTION_NUIT],
+        CONF_SIP_APP: (alertes.get(CONF_SIP_APP) or "").strip(),
+        CONF_SIP_DOMAINE: (alertes.get(CONF_SIP_DOMAINE) or "").strip(),
+        CONF_SIP_COMPTE: int(alertes[CONF_SIP_COMPTE]),
+        CONF_SIP_WEBHOOK: (alertes.get(CONF_SIP_WEBHOOK) or "").strip(),
+        CONF_SIP_ENREGISTREMENT: alertes.get(CONF_SIP_ENREGISTREMENT) or None,
+        CONF_SECOURS: alertes.get(CONF_SECOURS) or None,
+        CONF_DELAI_APPEL: int(alertes[CONF_DELAI_APPEL]),
+        CONF_DELAI_SUIVANT: int(alertes[CONF_DELAI_SUIVANT]),
+        CONF_SONNERIE: int(alertes[CONF_SONNERIE]),
+        CONF_DUREE_APPEL: int(alertes[CONF_DUREE_APPEL]),
+        CONF_DUREE_ENTRANT: int(alertes[CONF_DUREE_ENTRANT]),
+        CONF_INFORMATIONS: alertes.get(CONF_INFORMATIONS) or "",
     }
 
 
 class AlarmManagementOptionsFlow(OptionsFlow):
-    """Réglages de la centrale : modes, sirène, surveillance, automatismes, rodage.
+    """Réglages de la centrale : modes, sirène, surveillance, automatismes,
+    alertes et téléphone, rodage.
 
     Le rechargement de l'entrée après modification est assuré par l'écouteur
     de mise à jour posé à l'installation de l'entrée.
@@ -255,8 +363,32 @@ class AlarmManagementOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Étape unique, en sections."""
-        if user_input is not None:
-            return self.async_create_entry(data=_options_depuis_saisie(user_input))
+        erreurs: dict[str, str] = {}
         options = copy.deepcopy(OPTIONS_PAR_DEFAUT)
         options.update(copy.deepcopy(dict(self.config_entry.options)))
-        return self.async_show_form(step_id="init", data_schema=_schema_options(options))
+        if user_input is not None:
+            erreurs = self._erreurs_alertes(user_input[SECTION_ALERTES])
+            if not erreurs:
+                return self.async_create_entry(data=_options_depuis_saisie(user_input))
+            # Les valeurs saisies restent affichées.
+            options.update(_options_depuis_saisie(user_input))
+        services = sorted(self.hass.services.async_services_for_domain("notify"))
+        return self.async_show_form(
+            step_id="init",
+            data_schema=_schema_options(options, services),
+            errors=erreurs,
+        )
+
+    def _erreurs_alertes(self, alertes: dict[str, Any]) -> dict[str, str]:
+        """Erreurs de la section des alertes, par champ."""
+        erreurs: dict[str, str] = {}
+        webhook = (alertes.get(CONF_SIP_WEBHOOK) or "").strip()
+        if webhook and not _IDENTIFIANT_WEBHOOK.fullmatch(webhook):
+            erreurs[CONF_SIP_WEBHOOK] = "webhook_invalide"
+        modele = alertes.get(CONF_INFORMATIONS) or ""
+        if modele.strip():
+            try:
+                Template(modele, self.hass).ensure_valid()
+            except TemplateError:
+                erreurs[CONF_INFORMATIONS] = "modele_invalide"
+        return erreurs

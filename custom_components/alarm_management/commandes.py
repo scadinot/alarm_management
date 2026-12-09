@@ -353,7 +353,11 @@ class Commandes:
         else:
             mode = Mode.ABSENT if action == ACTION_ARMED_AWAY else Mode.NUIT
             assert action in (ACTION_ARMED_AWAY, ACTION_ARMED_NIGHT)
-            self._lancer(partial(self._centrale.async_armer, mode, code=None, source=nom), nom)
+            # Une télécommande ne voit pas un refus : il est alerté (distante).
+            self._lancer(
+                partial(self._centrale.async_armer, mode, code=None, source=nom, distante=True),
+                nom,
+            )
 
     # ------------------------------------------------------- retour d'état
 

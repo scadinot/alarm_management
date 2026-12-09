@@ -6,6 +6,48 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.0] — 2026-12-09
+
+Lot 2 : les alertes. L'alarme prévient les personnes, sait qu'elles ont reçu l'alerte et surveille sa propre chaîne d'alerte. Les SMS OVH sont reportés en 0.2.1.
+
+### Ajouté — alertes
+
+- **Moteur d'alertes** pur, sans dépendance à Home Assistant : une alerte par catégorie (intrusion, incendie, fuite d'eau, panique, contrainte, défaut, maintenance, chaîne d'alerte, mise en marche impossible), une seule alerte de cascade ouverte par catégorie, anti-répétition d'une heure pour les alertes « notification seule ».
+- **Cascade** : personnes ordonnées par rang, notification iPhone critique avec bouton « Acquitter », puis appel vocal après le délai avant appel, puis rang suivant ; un tour, puis un second, puis arrêt noté au journal ; l'alerte reste ouverte jusqu'à son acquittement. Une cascade **sans aucun destinataire** (personne de rang 1 ou plus avec notification ou appel) est inscrite au journal (« Aucune personne dans la cascade ») et signalée par une notification persistante.
+- **Acquittement** par la touche 1 pendant l'appel, le bouton de la notification, l'arrêt de l'alarme (avec code, ou par une télécommande autorisée ou l'ancienne centrale en rodage), l'action `acknowledge` ou le bouton du panneau (alertes visibles seulement : le panneau ne ferme jamais une contrainte) ; un décroché n'acquitte jamais. Notification « Alerte acquittée par X » aux personnes prévenues.
+- **Alerte de contrainte silencieuse** vers les autres personnes : la personne qui a saisi le code est retirée de la cascade, ni sirène, ni secours, ni événement ; elle ne se ferme que par une autre personne, qui démasque alors ses entrées du journal. Saisi pendant une alerte, le code sous contrainte donne à son auteur la même fin d'alerte qu'un arrêt normal, à lui seul. Si l'alerte silencieuse ne peut s'ouvrir, une entrée masquée « Arrêt sous contrainte » la garde au journal.
+- **Service de secours** (`notify` au choix) : copie texte des alertes graves et des alertes de chaîne.
+- **Envois dans l'ordre** : les notifications vers un même service partent une à une, dans l'ordre ; la fin d'alerte ne peut pas devancer la notification critique qu'elle remplace. Un échec d'envoi d'une contrainte déjà close est inscrit en clair au journal.
+- **Alerte « mise en marche impossible »** pour un vrai refus venu d'une télécommande ou de l'ancienne centrale.
+- **Persistance** des alertes ouvertes : reprise de la cascade après un redémarrage (appels du rang en cours redemandés), échéances passées traitées une fois Home Assistant démarré ; une erreur interne ne cale jamais la cascade, et un rechargement pendant un arrêt ou un code sous contrainte ne perd rien.
+- **Mode rodage** : cascade limitée au premier rang, messages préfixés « [Rodage] ».
+
+### Ajouté — téléphone
+
+- **Appels d'alerte** par l'app ha-sip-ng (`hassio.addon_stdin`) : un seul appel à la fois, file triée par gravité, webhook propre à chaque appel, menu « Appuyez sur 1 pour acquitter », raccrochage de sécurité, `hangup` au déchargement de l'intégration et, à défaut, au redémarrage (« raccrochage impossible » au journal si l'app ne répond pas). Événements rattachés à leur appel par le `call_id` de ha-sip-ng (l'`internal_id` est l'URI appelée, la même d'un appel à l'autre). Un raccrochage refusé par l'app est retenté (3 essais) avant de libérer la ligne, puis repris au démarrage suivant. Chaque issue revient sur sa propre tentative d'appel, même quand deux appels vers la même personne se chevauchent. Sans téléphone configuré (app, domaine ou webhook vide), les appels sont désactivés : un appel dû est seulement inscrit, sans alerte de chaîne.
+- **Webhook global** de ha-sip-ng repris par l'intégration : un événement d'appel sortant n'y est rattaché à l'appel en cours que si son numéro distant est celui qui a été composé.
+- **Menu vocal sur appel entrant** en lecture seule : 1 état de l'alarme, 5 informations maison (modèle Jinja), 0 raccrocher ; appelant inconnu non décroché ; un appel entrant en cours est raccroché au déchargement de l'intégration ou, à défaut, au redémarrage.
+- **Surveillance de la chaîne d'alerte** (téléphone configuré) : app ha-sip-ng démarrée (état demandé au Supervisor à chaque lecture), ligne SIP enregistrée (sans capteur d'enregistrement choisi : illisible, jamais « opérationnelle » sans preuve) ; alerte après 5 min de défaut ou 15 min d'enregistrement illisible, compte gardé si le genre du défaut change, une alerte par défaut, puis « rétablie ».
+
+### Ajouté — configuration, entités, interface
+
+- Section d'options **Alertes et téléphone** : app, domaine SIP, compte, webhook global, capteur d'enregistrement, service de secours, délais, sonnerie, durée maximale d'un appel d'alerte et d'un appel entrant, message d'informations.
+- Champs **Rang dans la cascade d'appels** et **Canaux d'alerte** (notification, appel) dans la sous-entrée Personne ; rang 0 par défaut (hors cascade).
+- Entités : `sensor` « Alerte en cours », `binary_sensor` « Chaîne d'alerte opérationnelle », `button` « Essai de la chaîne d'alerte ».
+- Actions `acknowledge` et `test_alert_chain` ; événements `alarm_management_alert_opened`, `_alert_acknowledged` et `_alert_closed` (jamais pour une contrainte avant sa fermeture).
+- Panneau : carte **Alerte en cours** (étapes, personnes prévenues, appels et leur issue, acquittement avec code, oublié après 30 s comme le pavé, erreur d'acquittement affichée dans la carte), état de la chaîne, bouton d'essai (« Essai refusé » si un essai est en cours ou si personne n'est joignable) ; nouveaux types d'entrée du journal (notifications, appels).
+
+### Modifié
+
+- Le **menu entrant** change de numérotation (1 état de l'alarme, 5 informations maison, 0 raccrocher) ; il remplace l'ancien menu (1 batteries, 2 alarme, 3 température).
+- Les textes d'aide du rodage et du code sous contrainte ne disent plus qu'aucune alerte n'est envoyée.
+- **Mise en service** : `automation.menu_vocal_sur_appel_entrant` doit être supprimée **avant** le redémarrage qui charge la 0.2.0 (Home Assistant refuse deux destinataires pour un même webhook) ; `script.appel_vocal` ne se supprime qu'après les essais.
+
+### Limites connues
+
+- Pas de SMS (0.2.1) ; une seule ligne, donc un appel à la fois.
+- Une contrainte reste invisible dans l'intégration, mais Home Assistant garde une trace technique des appels de service `notify`.
+
 ## [0.1.1] — 2026-12-08
 
 Les piles des télécommandes et des claviers sont suivies comme celles des capteurs, et les niveaux s'affichent dans le panneau.

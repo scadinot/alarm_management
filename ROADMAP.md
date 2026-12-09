@@ -8,13 +8,14 @@ Ce document recense les lots à venir. Le contenu détaillé de chacun est dans 
 |---|---|---|---|
 | 0.1.0 | 1 — Centrale | modes, délais, capteurs, codes, clavier et télécommandes, sirène, journal, panneau, rodage | **livré** |
 | 0.1.1 | 1 — Centrale | piles des télécommandes et des claviers suivies, niveaux de pile dans le panneau | **livré** |
-| 0.2.0 | 2 — Alertes | catégories, cascade, appels, SMS, acquittement, notifications, surveillance de la chaîne, secours | à venir |
+| 0.2.0 | 2 — Alertes | catégories, cascade, appels, acquittement, notifications, surveillance de la chaîne, secours, webhook ha-sip-ng et menu entrant en lecture seule | **livré** |
+| 0.2.1 | 2 — Alertes | SMS OVH : envoi, acquittement par réponse `OK <code>`, crédit restant, alerte de crédit bas | à venir |
 | 0.3.0 | 3 — Téléphone entrant | menu vocal complet, marche, arrêt et acquittement par téléphone, commandes par SMS | à venir |
 | 0.4.0 | 4 — Compléments | caméras, éclairage, volets, annonces, carillon, `shutters_management`, essai mensuel | à venir |
 
 ## Statut actuel
 
-La version courante est **0.1.1**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
+La version courante est **0.2.0**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
 
 ## Avant la sortie du rodage (0.1.x)
 
@@ -32,21 +33,19 @@ Points relevés à la relecture de la 0.1.0, à faire avant de couper le mode ro
 - **Numéros `+33 (0)6…`** : la normalisation garde le `0` et produit un numéro faux ; le retirer ou refuser la saisie.
 - **`dernier_refus`** : la raison d'un refus est lue dans un attribut partagé de la centrale ; la renvoyer par la commande elle-même (les commandes du lot 2 et 3 seront concurrentes).
 
-## Lot 2 — Alertes (0.2.0)
+## Lot 2 — Alertes (0.2.0 livrée, 0.2.1 à venir)
 
-- **Catégories d'alerte** : intrusion, panique, contrainte, incendie, fuite d'eau, sabotage, défaut, maintenance, chaîne, mise en marche impossible ; chacune avec sa sirène et son urgence.
-- **Cascade** : liste ordonnée de personnes ; pour chacune, notification iPhone critique avec boutons et SMS, puis appel après un délai, puis personne suivante ; un tour, puis un second, puis arrêt noté. Délais réglables.
-- **Alerte de contrainte** : silencieuse, sans sirène, envoyée aux autres personnes ; l'entrée masquée du journal n'est révélée qu'une fois close par une autre personne.
-- **Appels vocaux** par l'app ha-sip-ng (menu « Appuyez sur 1 pour acquitter », raccrochage de sécurité, file d'appels) et **SMS OVH**, avec secours par un service `notify` en cas d'échec d'envoi.
-- **Acquittement** par la touche 1 pendant l'appel, par SMS `OK <code>` ou par le bouton de la notification ; l'arrêt de l'alarme acquitte aussi et envoie « fin d'alerte ».
-- **Webhook ha-sip-ng** repris par l'intégration, avec le menu entrant actuel en lecture seule (batteries, alarme, température).
-- **Surveillance de la chaîne** : ligne SIP et app ha-sip-ng, crédit SMS, réponses SMS ; « supervision indisponible » plutôt que « opérationnelle » en cas de doute.
-- **Alerte « essais de code »** quand une source est bloquée ; panneau enrichi (alerte en cours, qui a été prévenu).
-- Entités : crédit SMS restant, alerte en cours, chaîne d'alerte opérationnelle ; actions `acknowledge` et `test_alert_chain`.
+**0.2.0 (2026-12-09)** : catégories d'alerte, cascade par rang (notification critique, puis appel), alerte de contrainte silencieuse, appels vocaux par ha-sip-ng, acquittement (touche 1, bouton, arrêt, action `acknowledge`), service de secours, webhook ha-sip-ng repris avec menu entrant en lecture seule (1 état, 5 informations, 0 raccrocher), surveillance de la chaîne, entités et panneau. Détail dans le [CHANGELOG](CHANGELOG.md).
+
+**0.2.1 (à venir)** : **SMS OVH**, quand le pack sera commandé et les clés créées.
+
+- Envoi des SMS par la cascade (canal SMS d'une personne, catégories « notification + SMS ») et acquittement par réponse `OK <code>`.
+- **Crédit SMS restant** (entité) et alerte de crédit bas ; surveillance des réponses SMS dans la chaîne d'alerte.
+- Le service de secours reste le filet en cas d'échec d'envoi.
 
 ## Lot 3 — Téléphone entrant (0.3.0)
 
-- **Menu vocal complet** sur appel entrant d'un numéro connu : état, mise en marche, arrêt, acquittement, informations maison (textes en modèles Jinja), raccrochage de sécurité.
+- **Menu vocal complet** sur appel entrant (la 0.2.0 en livre la version en lecture seule : 1 état, 5 informations, 0 raccrocher) d'un numéro connu : état, mise en marche, arrêt, acquittement, informations maison (textes en modèles Jinja), raccrochage de sécurité.
 - **Saisie du code** chiffre par chiffre, avec la même vérification et le même blocage par numéro appelant.
 - **Commandes par SMS** (`ETAT`, `MARCHE <code>`, `ARRET <code>`, `OK <code>`) en réponse seulement, dans les 48 h qui suivent un SMS de l'intégration.
 

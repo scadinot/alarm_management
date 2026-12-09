@@ -18,8 +18,12 @@ const ETATS = {
 };
 const MODES = { armed_away: 'Absent', armed_night: 'Nuit', armed_vacation: 'Vacances' };
 const TYPES = {
-  mode: 'Marche et arrêt', alerte: 'Alertes', capteur: 'Capteurs', code: 'Codes',
+  mode: 'Marche et arrêt', alerte: 'Alertes', notification: 'Notifications', appel: 'Appels', capteur: 'Capteurs', code: 'Codes',
   sirene: 'Sirène', maintenance: 'Maintenance', systeme: 'Système',
+};
+const CHAINE = { true: 'opérationnelle', false: 'en défaut', null: 'non vérifiable' };
+const ISSUES = {
+  acquitte: 'acquitté', sans_touche: 'terminé sans touche 1', sans_reponse: 'pas de réponse', echec: 'échec',
 };
 const LIMITE_JOURNAL = 100;
 const CODE_MAX = 12;
@@ -76,6 +80,12 @@ const STYLE = `
   .touches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .touches button { min-height: 52px; border-radius: 8px; border: 1px solid var(--divider-color); cursor: pointer;
     font: inherit; font-size: 20px; background: var(--card-background-color); color: var(--primary-text-color); }
+  .alerte { border-left: 8px solid var(--error-color, #db4437); }
+  .alerte p { margin: 6px 0 0; }
+  .alerte ul { margin: 6px 0 0; padding-left: 20px; }
+  .alerte input[type=password] { min-height: 40px; padding: 0 10px; border-radius: 8px; font: inherit;
+    border: 1px solid var(--divider-color); background: var(--primary-background-color); color: var(--primary-text-color); }
+  .alerte .boutons { margin-top: 10px; align-items: center; }
   .avis { margin: 0; padding: 10px 14px; border-radius: 8px; line-height: 1.4; }
   .avis.erreur { background: rgba(219,68,55,0.12); border-left: 4px solid var(--error-color, #db4437); }
   .avis.ok { background: rgba(67,160,71,0.12); border-left: 4px solid var(--success-color, #43a047); }
@@ -124,6 +134,8 @@ class AlarmManagementPanel extends HTMLElement {
     this._code = ''; // jamais dans la page : seul le nombre de chiffres est affiché
     this._oubli = null;
     this._avis = null; // { type: 'ok' | 'erreur', texte }
+    this._avisAlerte = null; // erreur d'acquittement, affichée dans la carte d'alerte
+    this._oubliAlerte = null; // le code d'acquittement est vidé après OUBLI_CODE_MS
     this._forcer = null; // mode refusé pour capteurs ouverts, proposé en marche forcée
     this._occupe = false;
     this._jetonAbo = 0;
@@ -136,6 +148,7 @@ class AlarmManagementPanel extends HTMLElement {
     this._surPret = () => { this._desabonner = null; this._lacher(); this._abonner(); };
     this.shadowRoot.addEventListener('click', (ev) => this._surClic(ev));
     this.shadowRoot.addEventListener('change', (ev) => this._surChangement(ev));
+    this.shadowRoot.addEventListener('input', (ev) => this._surSaisie(ev));
     this.shadowRoot.addEventListener('keydown', (ev) => this._surTouche(ev));
   }
 
@@ -171,6 +184,7 @@ class AlarmManagementPanel extends HTMLElement {
     clearInterval(this._minuterie);
     this._lacher();
     this._oublierCode();
+    this._oublierCodeAlerte();
   }
 
   /* --------------------------------------------------------- données */
@@ -301,6 +315,62 @@ class AlarmManagementPanel extends HTMLElement {
     this._commande({ type: 'alarm_management/desarmer', code }, 'Alarme arrêtée.');
   }
 
+  // Acquittement : le code du champ est lu, le champ est vidé aussitôt ; rien n'est gardé.
+  // Une erreur s'affiche dans la carte d'alerte ; le succès (la carte disparaît
+  // quand plus rien n'est ouvert) avec les autres avis.
+  async _acquitter() {
+    if (this._occupe) return;
+    const champ = this.shadowRoot.querySelector('.code-alerte');
+    const code = champ ? champ.value : '';
+    this._oublierCodeAlerte();
+    if (!code) {
+      this._avisAlerte = { type: 'erreur', texte: "Tapez le code pour l'acquittement." };
+      this._rendre();
+      return;
+    }
+    this._occupe = true;
+    this._avis = null;
+    this._avisAlerte = null;
+    this._rendre();
+    try {
+      const r = await this._hass.callWS({ type: 'alarm_management/acquitter', code });
+      if (r && r.ok) this._avis = { type: 'ok', texte: 'Alerte acquittée.' };
+      else this._avisAlerte = { type: 'erreur', texte: 'Aucune alerte à acquitter.' };
+    } catch (e) {
+      this._avisAlerte = { type: 'erreur', texte: texteErreur(e) };
+    }
+    this._occupe = false;
+    this._rendre();
+    this._chargerJournal();
+  }
+
+  // Champ du code d'acquittement vidé (et son minuteur d'oubli annulé).
+  _oublierCodeAlerte() {
+    clearTimeout(this._oubliAlerte);
+    this._oubliAlerte = null;
+    const champ = this.shadowRoot.querySelector('.code-alerte');
+    if (champ) champ.value = '';
+  }
+
+  // Essai de la chaîne : refusé (essai en cours, personne joignable) quand ok est faux.
+  async _essaiChaine() {
+    if (this._occupe) return;
+    this._occupe = true;
+    this._avis = null;
+    this._rendre();
+    try {
+      const r = await this._hass.callWS({ type: 'alarm_management/essai_chaine' });
+      this._avis = r && r.ok
+        ? { type: 'ok', texte: "Essai de la chaîne d'alerte demandé." }
+        : { type: 'erreur', texte: 'Essai refusé : un essai est déjà en cours, ou personne n’est joignable au premier rang.' };
+    } catch (e) {
+      this._avis = { type: 'erreur', texte: texteErreur(e) };
+    }
+    this._occupe = false;
+    this._rendre();
+    this._chargerJournal();
+  }
+
   _prendreCode() {
     const code = this._code;
     this._oublierCode();
@@ -342,9 +412,21 @@ class AlarmManagementPanel extends HTMLElement {
       this._commande(
         { type: 'alarm_management/exclure', capteur: valeur, exclure: action === 'exclure' },
         action === 'exclure' ? 'Capteur exclu jusqu\'à l\'arrêt.' : 'Capteur réintégré.');
+    } else if (action === 'acquitter') {
+      this._acquitter();
+    } else if (action === 'essai-chaine') {
+      this._essaiChaine();
     } else if (action === 'essai') {
       this._commande({ type: 'alarm_management/essai_sirene' }, 'Essai de sirène lancé (2 s).');
     }
+  }
+
+  // Code d'acquittement en cours de frappe : oublié après OUBLI_CODE_MS, comme le pavé.
+  _surSaisie(ev) {
+    if (!(ev.target && ev.target.classList && ev.target.classList.contains('code-alerte'))) return;
+    clearTimeout(this._oubliAlerte);
+    this._oubliAlerte = ev.target.value
+      ? setTimeout(() => this._oublierCodeAlerte(), OUBLI_CODE_MS) : null;
   }
 
   _surChangement(ev) {
@@ -358,6 +440,11 @@ class AlarmManagementPanel extends HTMLElement {
 
   // Clavier : chiffres, effacement et Entrée quand le pavé a le focus.
   _surTouche(ev) {
+    if (ev.key === 'Enter' && ev.target && ev.target.classList && ev.target.classList.contains('code-alerte')) {
+      this._acquitter();
+      ev.preventDefault();
+      return;
+    }
     const pave = ev.target && ev.target.closest ? ev.target.closest('.pave') : null;
     if (!pave || ev.ctrlKey || ev.altKey || ev.metaKey) return;
     if (/^[0-9]$/.test(ev.key)) { this._taper(ev.key); ev.preventDefault(); }
@@ -392,6 +479,10 @@ class AlarmManagementPanel extends HTMLElement {
   _rendre() {
     const actif = this.shadowRoot.activeElement;
     const focusCode = !!(actif && actif.classList && actif.classList.contains('code'));
+    // Code d'acquittement en cours de frappe : gardé dans le champ seulement, le temps du rendu.
+    const champAlerte = this.shadowRoot.querySelector('.code-alerte');
+    const codeAlerte = champAlerte ? champAlerte.value : '';
+    const focusAlerte = !!(actif && actif.classList && actif.classList.contains('code-alerte'));
     let contenu;
     if (!this._etat) {
       contenu = this._indispo
@@ -401,6 +492,7 @@ class AlarmManagementPanel extends HTMLElement {
       contenu = `
         ${this._indispo ? `<p class="avis erreur">Centrale indisponible : ${esc(this._indispo)}</p>` : ''}
         ${this._rendreEtat(this._etat)}
+        ${this._rendreAlerte(this._etat)}
         <div class="colonnes">
           ${this._rendreCommandes(this._etat)}
           <div class="colonne">
@@ -428,6 +520,9 @@ class AlarmManagementPanel extends HTMLElement {
     const menu = this.shadowRoot.querySelector('ha-menu-button');
     if (menu) { menu.hass = this._hass; menu.narrow = this._narrow; }
     this._rendreJournal();
+    const champ = this.shadowRoot.querySelector('.code-alerte');
+    if (champ && codeAlerte) champ.value = codeAlerte;
+    if (champ && focusAlerte) champ.focus();
     if (focusCode) {
       const code = this.shadowRoot.querySelector('.code');
       if (code) code.focus();
@@ -450,6 +545,50 @@ class AlarmManagementPanel extends HTMLElement {
       </section>`;
   }
 
+  _heure(secondes) {
+    const d = new Date(secondes * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    const tz = this._hass && this._hass.config && this._hass.config.time_zone;
+    try {
+      return d.toLocaleTimeString('fr-FR', { timeZone: tz || undefined, timeStyle: 'short' });
+    } catch (e) {
+      return d.toLocaleTimeString('fr-FR');
+    }
+  }
+
+  _rendreAlerte(e) {
+    const alertes = e.alertes || [];
+    if (!alertes.length) {
+      this._avisAlerte = null; // plus d'alerte : une ancienne erreur ne resurgit pas
+      return '';
+    }
+    const occupe = this._occupe ? ' disabled' : '';
+    const cartes = alertes.map((a) => {
+      const prevenus = (a.prevenus || []).map((p) => {
+        const issue = p.issue ? ` · ${esc(ISSUES[p.issue] || p.issue)}` : '';
+        return `<li>${esc(p.nom)} (${esc(p.canal)}) à ${esc(this._heure(p.a))}${issue}</li>`;
+      }).join('');
+      return `
+        <div class="alerte-ouverte">
+          <p><strong>${esc(a.libelle || a.categorie)}</strong> : ${esc(a.message)}</p>
+          <p class="discret">Ouverte à ${esc(this._heure(a.ouverte_a))} · tour ${esc(a.tour)}, rang ${esc(a.rang)}</p>
+          ${prevenus ? `<ul>${prevenus}</ul>` : '<p class="discret">Personne n’est encore prévenu.</p>'}
+        </div>`;
+    }).join('');
+    const avis = this._avisAlerte
+      ? `<div class="avis ${this._avisAlerte.type}" role="alert">${esc(this._avisAlerte.texte)}</div>` : '';
+    return `
+      <section class="carte alerte" aria-labelledby="titre-alerte" aria-live="assertive">
+        <h2 id="titre-alerte">Alerte en cours</h2>
+        ${cartes}
+        ${avis}
+        <div class="boutons">
+          <input type="password" class="code-alerte" inputmode="numeric" autocomplete="off" aria-label="Code d'acquittement" placeholder="Code"${occupe}>
+          <button type="button" class="action danger" data-action="acquitter"${occupe}>Acquitter</button>
+        </div>
+      </section>`;
+  }
+
   _rendreCommandes(e) {
     const occupe = this._occupe ? ' disabled' : '';
     const arretee = e.etat === 'disarmed';
@@ -469,6 +608,9 @@ class AlarmManagementPanel extends HTMLElement {
       ? `<div class="avis ${this._avis.type}" role="${this._avis.type === 'erreur' ? 'alert' : 'status'}">${esc(this._avis.texte)}${forcer}</div>` : '';
     const essai = this._estAdmin()
       ? `<div class="boutons"><button type="button" class="action" data-action="essai"${occupe}>Essai de sirène</button></div>` : '';
+    const chaine = e.chaine ? `<p class="discret">Chaîne d'alerte : ${esc(CHAINE[e.chaine.operationnelle] || CHAINE.null)}</p>` : '';
+    const essaiChaine = this._estAdmin()
+      ? `<div class="boutons"><button type="button" class="action" data-action="essai-chaine"${occupe}>Essai de la chaîne</button></div>` : '';
     const touches = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((c) => `<button type="button" data-action="chiffre" data-valeur="${c}" aria-label="${c}">${c}</button>`).join('');
     return `
       <section class="carte" aria-labelledby="titre-commandes">
@@ -485,6 +627,8 @@ class AlarmManagementPanel extends HTMLElement {
           <div class="boutons">${boutons}</div>
           ${avis}
           ${essai}
+          ${chaine}
+          ${essaiChaine}
         </div>
       </section>`;
   }

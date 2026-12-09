@@ -68,6 +68,38 @@
               "heure_nuit": "Empty = no night arming."
             }
           },
+          "alertes": {
+            "name": "Alerts and phone",
+            "description": "Delays and durations in seconds. Calls go through the HA SIP add-on.",
+            "data": {
+              "sip_app": "SIP add-on slug",
+              "sip_domaine": "SIP domain",
+              "sip_compte": "SIP account number",
+              "sip_webhook": "Incoming call webhook",
+              "sip_enregistrement": "Registration sensor",
+              "secours": "Fallback notification service",
+              "delai_appel": "Delay before the first call",
+              "delai_suivant": "Delay before the next person",
+              "sonnerie": "Ringing time",
+              "duree_appel": "Maximum call duration",
+              "duree_entrant": "Maximum incoming call duration",
+              "informations": "Information message"
+            },
+            "data_description": {
+              "sip_app": "Slug of the SIP add-on, for example c7744bff_ha-sip-ng.",
+              "sip_domaine": "Domain of the SIP provider.",
+              "sip_compte": "Account number (1 to 9) used for calls.",
+              "sip_webhook": "Identifier of the webhook that receives incoming calls: letters, digits, - and _.",
+              "sip_enregistrement": "Sensor that tells whether the SIP account is registered.",
+              "secours": "For example notify.notification_free. Used when a call cannot be made.",
+              "delai_appel": "Seconds between the alert and the first call; 0 to 3600.",
+              "delai_suivant": "Seconds before calling the next person; 0 to 3600.",
+              "sonnerie": "Seconds the phone rings; 10 to 120.",
+              "duree_appel": "Seconds; 20 to 300.",
+              "duree_entrant": "Seconds; an answered incoming call (read-only voice menu) is hung up after this duration if the caller has not hung up; 60 to 1800.",
+              "informations": "Optional template read to the person who answers."
+            }
+          },
           "rodage": {
             "name": "Break-in",
             "data": {
@@ -79,6 +111,10 @@
           }
         }
       }
+    },
+    "error": {
+      "webhook_invalide": "The identifier may only contain letters, digits, - and _.",
+      "modele_invalide": "The template is not valid."
     }
   },
   "config_subentries": {
@@ -98,14 +134,18 @@
             "arret_permis": "May disarm",
             "entite_personne": "Linked person",
             "notify": "Notification service",
-            "telephone": "Phone number"
+            "telephone": "Phone number",
+            "rang": "Order in the call cascade",
+            "canaux": "Alert channels"
           },
           "data_description": {
             "code": "4 to 12 digits. Leave empty for a contact to notify without any command right.",
             "contrainte": "Optional. Disarms exactly like the normal code and only writes a hidden entry to the log. Nobody is alerted in 0.1.0: the silent alert to the other people comes with lot 2.",
             "arret_permis": "Otherwise this person can only arm. Always off without a code.",
             "notify": "For example notify.mobile_app_phone.",
-            "telephone": "French or international number, stored as 0033…."
+            "telephone": "French or international number, stored as 0033….",
+            "rang": "0 = outside the cascade; otherwise 1 is called first.",
+            "canaux": "How this person is alerted."
           }
         },
         "reconfigure": {
@@ -118,14 +158,18 @@
             "entite_personne": "Linked person",
             "notify": "Notification service",
             "telephone": "Phone number",
-            "supprimer_contrainte": "Remove the duress code"
+            "supprimer_contrainte": "Remove the duress code",
+            "rang": "Order in the call cascade",
+            "canaux": "Alert channels"
           },
           "data_description": {
             "code": "Leave empty to keep the current code.",
             "contrainte": "Leave empty to keep the current duress code.",
             "arret_permis": "Otherwise this person can only arm. Always off without a code.",
             "notify": "For example notify.mobile_app_phone.",
-            "telephone": "French or international number, stored as 0033…."
+            "telephone": "French or international number, stored as 0033….",
+            "rang": "0 = outside the cascade; otherwise 1 is called first.",
+            "canaux": "How this person is alerted."
           }
         }
       },
@@ -338,6 +382,12 @@
         "night": "Night",
         "vacation": "Vacation"
       }
+    },
+    "canaux": {
+      "options": {
+        "notification": "Notification",
+        "appel": "Call"
+      }
     }
   },
   "entity": {
@@ -350,16 +400,25 @@
       },
       "prete_armed_vacation": {
         "name": "Ready — Vacation"
+      },
+      "chaine": {
+        "name": "Alert chain operational"
       }
     },
     "sensor": {
       "dernier_evenement": {
         "name": "Last event"
+      },
+      "alerte_en_cours": {
+        "name": "Current alert"
       }
     },
     "button": {
       "essai_sirene": {
         "name": "Siren test"
+      },
+      "essai_chaine": {
+        "name": "Alert chain test"
       }
     }
   },
@@ -396,6 +455,15 @@
     },
     "pas_de_centrale": {
       "message": "Alarm Management is not loaded."
+    },
+    "rien_a_acquitter": {
+      "message": "No open alert to acknowledge."
+    },
+    "personne_inconnue": {
+      "message": "Unknown person: no one has this name."
+    },
+    "essai_impossible": {
+      "message": "Chain test impossible: a test is already running, or nobody can be reached."
     }
   },
   "services": {
@@ -438,6 +506,26 @@
     "test_siren": {
       "name": "Test siren",
       "description": "Sounds the sirens for 2 seconds."
+    },
+    "acknowledge": {
+      "name": "Acknowledge",
+      "description": "Acknowledges the open alerts with a code.",
+      "fields": {
+        "code": {
+          "name": "Code",
+          "description": "Code of the person acknowledging."
+        }
+      }
+    },
+    "test_alert_chain": {
+      "name": "Test alert chain",
+      "description": "Sends a test notification and call to the first person in the cascade, or to the named person.",
+      "fields": {
+        "personne": {
+          "name": "Person",
+          "description": "Name of the person to test (empty = first in the cascade)."
+        }
+      }
     }
   }
 }

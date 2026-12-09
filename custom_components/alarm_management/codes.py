@@ -72,16 +72,20 @@ class Personne:
     entite_personne: str | None
     notify: str | None
     telephone: str | None
+    rang: int = 0  # place dans la cascade d'appels ; 0 = hors cascade
+    canaux: frozenset[str] = frozenset({"notification", "appel"})
 
 
 @dataclass(frozen=True)
 class Resultat:
-    """Issue d'un essai ; ``attente`` : secondes avant un nouvel essai."""
+    """Issue d'un essai ; ``attente`` : secondes avant un nouvel essai ;
+    ``vient_de_bloquer`` : cet essai faux a bloqué la source."""
 
     personne: Personne | None
     contrainte: bool = False
     bloque: bool = False
     attente: float = 0.0
+    vient_de_bloquer: bool = False
 
 
 class Verificateur:
@@ -131,6 +135,7 @@ class Verificateur:
         self._erreurs[source] = erreurs
         if not clavier and len(erreurs) >= ESSAIS_MAX:
             self._bloque_jusqua[source] = maintenant + DUREE_BLOCAGE
+            return Resultat(None, vient_de_bloquer=True)
         return Resultat(None)
 
     def instantane(self) -> dict[str, Any]:
