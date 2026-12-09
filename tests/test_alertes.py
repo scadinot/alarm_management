@@ -186,6 +186,15 @@ def test_contrainte_fusionne_et_reste_invisible():
     assert all(e.masque for e in effets if isinstance(e, Inscrire) and e.cle == al.ouvertes(publiques=False)[0]["cle"])
 
 
+def test_contrainte_par_le_code_d_acquittement_parait_un_acquittement_par_code():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "Intrusion : Baie", 0.0)
+    effets = al.contrainte(30.0, contact="a", par="Anne", texte="t", moyen=Moyen.CODE)
+    (acquittee,) = [e for e in effets if isinstance(e, Publier) and e.nom == "alert_acknowledged"]
+    assert acquittee.donnees["moyen"] == "code"
+    assert any(isinstance(e, Inscrire) and "(code)" in e.message for e in effets)
+
+
 def test_contrainte_pas_acquittee_par_son_auteur():
     al = fabrique()
     al.contrainte(0.0, contact="a", par="Anne", texte="t")

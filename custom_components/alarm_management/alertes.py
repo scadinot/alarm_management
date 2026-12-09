@@ -587,18 +587,25 @@ class Alertes:
         return effets
 
     def contrainte(
-        self, maintenant: float, *, contact: str, par: str, texte: str
+        self,
+        maintenant: float,
+        *,
+        contact: str,
+        par: str,
+        texte: str,
+        moyen: Moyen = Moyen.ARRET,
     ) -> list[EffetAlerte]:
         """Code sous contrainte saisi par ``contact`` (spec § 5.4) : les alertes
-        ouvertes paraissent acquittées par lui (sans fin d'alerte) et leur
-        cascade continue en silence, fondue dans l'alerte contrainte, dont le
-        message les cite."""
+        ouvertes paraissent acquittées par lui (sans fin d'alerte), par
+        ``moyen`` (l'arrêt, ou le code de l'action d'acquittement : comme le
+        ferait son code normal), et leur cascade continue en silence, fondue
+        dans l'alerte contrainte, dont le message les cite."""
         effets: list[EffetAlerte] = []
         for o in self.ouvertes():
             alerte = self._alertes[o["cle"]]
             if alerte.categorie in CASCADE:
                 texte += f", après {alerte.message}"
-            effets += self._fermer(alerte, maintenant, par=par, moyen=Moyen.ARRET, fin=False)
+            effets += self._fermer(alerte, maintenant, par=par, moyen=moyen, fin=False)
         return effets + self.ouvrir(Categorie.CONTRAINTE, texte, maintenant, auteur=contact)
 
     # ----------------------------------------------------------------- essai

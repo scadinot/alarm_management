@@ -8,8 +8,9 @@ sur ``prochaine_echeance()`` et persiste l'instantané après chaque changement.
 Un même verrou sérialise tous les appels à la machine et au vérificateur de
 codes (dont la vérification ``scrypt`` passe par l'exécuteur). Un code n'est
 jamais écrit : ni au journal, ni dans les événements, ni dans les traces.
-Une contrainte n'est jamais publiée sur le bus : seule une entrée masquée du
-journal la garde, avec une clé d'alerte unique (spec § 5.4).
+Une contrainte n'est jamais publiée sur le bus : l'alerte silencieuse qu'elle
+ouvre (``Alerteur``) la garde au journal, masquée, sous sa clé d'alerte
+(spec § 5.4).
 """
 from __future__ import annotations
 
@@ -22,7 +23,6 @@ from contextlib import asynccontextmanager
 from functools import partial
 from datetime import datetime
 from typing import Any
-from uuid import uuid4
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
@@ -43,6 +43,8 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
+from .alertes import Categorie, Moyen
+from .alerteur import Alerteur
 from .capteurs import SuiviPiles, horodatage_event, impulsion, normaliser
 from .codes import Personne, Resultat, Verificateur
 from .automatismes import Automatismes
@@ -109,6 +111,8 @@ EV_BATTERY_LOW = "battery_low"
 # Types des entrées du journal.
 J_MODE = "mode"
 J_ALERTE = "alerte"
+J_NOTIFICATION = "notification"
+J_APPEL = "appel"
 J_CAPTEUR = "capteur"
 J_CODE = "code"
 J_SIRENE = "sirene"
@@ -123,6 +127,8 @@ REFUS_CODE_REQUIS = "code_requis"
 REFUS_PASSER_DELAI = "passer_delai"  # fin du délai refusée : la marche continue
 
 NOMS_MODES = {Mode.ABSENT: "Absent", Mode.NUIT: "Nuit", Mode.VACANCES: "Vacances"}
+# Raisons d'un refus de marche, en clair (``capteurs_ouverts`` : les noms).
+RAISONS_REFUS = {"mode_inactif": "mode inactif", "etat_incompatible": "centrale déjà en marche"}
 
 _ERREURS_RESTAURATION = (AssertionError, AttributeError, KeyError, TypeError, ValueError)
 
@@ -236,6 +242,7 @@ class Centrale:
             entry=entry,
         )
         self._automatismes = Automatismes(hass, self, self._personnes, options)
+        self._alerteur = Alerteur(hass, self, self._personnes, options)
         self._verrou = asyncio.Lock()
         self._debut = 0.0
         self._demarree = False  # machine.demarrer appelé
@@ -287,13 +294,17 @@ class Centrale:
             # Rechargement : réévaluation immédiate, sans stabilisation (un
             # changement de capteur juste après ne doit pas être perdu).
             await self._async_lancer(self._debut)
-            return
-        self._desabonnements.append(async_at_started(self._hass, self._async_ha_demarre))
-        self._desabonnements.append(
-            async_call_later(
-                self._hass, STABILISATION_MAX - STABILISATION, self._async_attente_ecoulee
+        else:
+            self._desabonnements.append(
+                async_at_started(self._hass, self._async_ha_demarre)
             )
-        )
+            self._desabonnements.append(
+                async_call_later(
+                    self._hass, STABILISATION_MAX - STABILISATION, self._async_attente_ecoulee
+                )
+            )
+        # Les alertes reprennent leur cascade où elle en était, sans attendre.
+        self._alerteur.demarrer()
 
     async def _async_ha_demarre(self, _hass: HomeAssistant) -> None:
         fin = min(self._maintenant() + STABILISATION, self._debut + STABILISATION_MAX)
@@ -338,6 +349,7 @@ class Centrale:
         self._piles.arreter()
         self._commandes.arreter()
         self._automatismes.arreter()
+        self._alerteur.arreter()
         self._annuler_minuterie()
         await self._sirenes.async_arreter()
         async with self._verrou:  # attend la fin d'un appel en cours
@@ -363,6 +375,7 @@ class Centrale:
                 self._machine = Machine(self._reglages, self._capteurs)
                 self._signaler_etat_illisible()
         self._piles.restaurer(donnees.get("piles"))
+        self._alerteur.restaurer(donnees.get("alertes"))
 
     def _signaler_etat_illisible(self) -> None:
         """Centrale remise à l'arrêt : trace, journal et notification persistante."""
@@ -390,11 +403,14 @@ class Centrale:
         forcer: bool = False,
         sans_delai: bool = False,
         nom_source: str | None = None,
+        distante: bool = False,
     ) -> bool:
         """Mise en marche ; un code donné est vérifié (la personne devient l'auteur).
 
         Sans code, l'auteur affiché est ``nom_source`` (nom du clavier) s'il est
         donné, sinon ``source`` ; la source reste la clé de blocage des codes.
+        ``distante`` (télécommande, ancienne centrale) : la demande ne voit pas
+        le refus, qui ouvre une alerte « mise en marche impossible ».
         """
         async with self._section():
             self.dernier_refus = None
@@ -414,6 +430,8 @@ class Centrale:
             for effet in effets:
                 if isinstance(effet, Evenement) and effet.nom == EV_FAILED_TO_ARM:
                     self._refuser(effet.donnees["raison"], effet.donnees["capteurs"])
+                    if distante:
+                        self._alerter_refus(mode, par, effet.donnees)
                     return False
             return True
 
@@ -436,6 +454,7 @@ class Centrale:
                 self._appliquer(
                     self._machine.desarmer(self._maintenant(), par=sans_code_par)
                 )
+                self._alerteur.arret(sans_code_par)
                 return True
             if not code:
                 self._refuser(REFUS_CODE_REQUIS)
@@ -458,7 +477,53 @@ class Centrale:
                     self._maintenant(), par=personne.nom, contrainte=resultat.contrainte
                 )
             )
+            # Sous contrainte, l'arrêt paraît normal ; l'alerte part en silence.
+            if resultat.contrainte:
+                self._alerteur.contrainte(personne)
+            else:
+                self._alerteur.arret(personne.nom)
             return True
+
+    async def async_acquitter(self, code: str, source: str) -> bool:
+        """Acquitte par code les alertes ouvertes (spec § 5.4) ; faux si le code
+        est refusé (comme ``async_desarmer``) ou si rien n'a été acquitté.
+
+        Le code sous contrainte rend ce que rendrait le code normal (vrai si une
+        alerte visible était ouverte) et ouvre l'alerte silencieuse."""
+        async with self._section():
+            self.dernier_refus = None
+            if self._arretee:
+                return False
+            if not code:
+                self._refuser(REFUS_CODE_REQUIS)
+                return False
+            resultat = await self._async_verifier(code, source)
+            if resultat is None:
+                return False
+            personne = resultat.personne
+            assert personne is not None
+            if resultat.contrainte:
+                visibles = bool(self._alerteur.ouvertes())
+                self._alerteur.contrainte(personne, moyen=Moyen.CODE)
+                return visibles
+            return self._alerteur.acquitter_par(personne)
+
+    @property
+    def alerteur(self) -> Alerteur:
+        return self._alerteur
+
+    def _alerter_refus(self, mode: Mode, source: str, donnees: Mapping[str, Any]) -> None:
+        """Marche refusée à une commande distante : alerte « mise en marche
+        impossible » (une fois par heure et par source)."""
+        if donnees.get("raison") == "capteurs_ouverts":
+            detail = "ouverts : " + ", ".join(self._nom(i) for i in donnees.get("capteurs", []))
+        else:
+            detail = RAISONS_REFUS.get(donnees.get("raison"), str(donnees.get("raison")))
+        self._alerteur.ouvrir(
+            Categorie.MARCHE_IMPOSSIBLE,
+            f"Mise en marche {NOMS_MODES[mode]} refusée ({source}) : {detail}",
+            repetition=source,
+        )
 
     async def async_panique(self, *, par: str) -> None:
         await self._executer(lambda t: self._machine.panique(t, par=par))
@@ -529,6 +594,12 @@ class Centrale:
             message = message_code_faux(nom)
             horodatage = self._journaliser(J_CODE, message, par=nom)
             self._emettre(EV_WRONG_CODE, {"source": source}, message, horodatage)
+            if resultat.vient_de_bloquer:
+                self._alerteur.ouvrir(
+                    Categorie.DEFAUT,
+                    f"Essais de code : source {nom} bloquée 10 min",
+                    repetition=f"code_{source}",
+                )
             return None
         return resultat
 
@@ -565,6 +636,7 @@ class Centrale:
             "dernier_evenement": None
             if self._dernier_evenement is None
             else dict(self._dernier_evenement),
+            "alertes": self._alerteur.ouvertes(),
         }
 
     @callback
@@ -606,6 +678,9 @@ class Centrale:
                 {"capteur": ident, "appareil": ident, "nom": nom, "niveau": niveau},
                 message,
                 horodatage,
+            )
+            self._alerteur.ouvrir(
+                Categorie.MAINTENANCE, message, capteur=ident, repetition=ident
             )
         if not self._verrou.locked():  # sinon, la section en cours s'en charge
             self._persister()
@@ -681,6 +756,13 @@ class Centrale:
                     echec = True
                     if erreur is None and effet.nom != EV_DURESS:
                         erreur = err
+                if effet.nom == EV_DURESS:
+                    continue  # la contrainte passe par async_desarmer (personne connue)
+                try:
+                    # Publication en échec ou non, l'alerte part.
+                    self._alerteur.sur_evenement(effet)
+                except Exception:  # noqa: BLE001 - la sirène passe avant tout
+                    _LOGGER.error("Ouverture d'une alerte en échec")
         if echec:
             _LOGGER.error(
                 "Publication d'un événement de la centrale en échec", exc_info=erreur
@@ -695,15 +777,8 @@ class Centrale:
     def _publier(self, evenement: Evenement) -> None:
         donnees = evenement.donnees
         if evenement.nom == EV_DURESS:
-            # Jamais sur le bus ni dans l'état public : journal masqué seulement,
-            # avec une clé d'alerte unique (reprise par les alertes du lot 2).
-            self._journaliser(
-                J_ALERTE,
-                "Arrêt sous contrainte",
-                par=donnees.get("par"),
-                masque=True,
-                alerte=uuid4().hex,
-            )
+            # Jamais sur le bus ni dans l'état public : l'alerte silencieuse
+            # (Alerteur.contrainte) en tient le journal, masqué.
             return
         type_, message = self._decrire(evenement)
         horodatage = self._journaliser(
@@ -712,14 +787,27 @@ class Centrale:
         self._emettre(evenement.nom, donnees, message, horodatage)
 
     def _emettre(
-        self, nom: str, donnees: Mapping[str, Any], message: str, horodatage: str
+        self,
+        nom: str,
+        donnees: Mapping[str, Any],
+        message: str = "",
+        horodatage: str = "",
+        *,
+        dernier: bool = True,
     ) -> None:
         """Événement ``alarm_management_<nom>`` avec l'entité du panneau d'alarme
-        (sauf ``wrong_code``, qui ne porte que la source)."""
+        (sauf ``wrong_code``, qui ne porte que la source). ``dernier`` : devient
+        le dernier événement de l'état public (pas les événements d'alerte,
+        qui suivent celui de la centrale)."""
         if nom != EV_WRONG_CODE:  # wrong_code : la source seulement
             donnees = {**donnees, "entity_id": self._panneau()}
         self._hass.bus.async_fire(f"{DOMAIN}_{nom}", dict(donnees))
-        self._dernier_evenement = {"type": nom, "message": message, "horodatage": horodatage}
+        if dernier:
+            self._dernier_evenement = {
+                "type": nom,
+                "message": message,
+                "horodatage": horodatage,
+            }
 
     def _panneau(self) -> str | None:
         return er.async_get(self._hass).async_get_entity_id(
@@ -791,6 +879,7 @@ class Centrale:
                 "machine": self._machine.instantane(),
                 "verificateur": self._verificateur.instantane(),
                 "piles": self._piles.instantane(),
+                "alertes": self._alerteur.instantane(),
             }
         )
 
