@@ -145,18 +145,20 @@ def webhook_appel(appel: ServiceCall) -> str:
     return appel.data["input"]["webhook_to_call"]["call_disconnected"]
 
 
-def evenement(nom: str, internal_id: int = 7, **extra) -> dict:
+def evenement(nom: str, internal_id: int = 7, numero: str | None = NUMERO_A, **extra) -> dict:
     """Charge d'un événement ha-sip-ng (champs listés par la spec § 3 ; la
-    forme de ``parsed_remote_uri`` n'est pas connue et n'est pas utilisée)."""
-    return {
+    forme exacte de ``parsed_remote_uri`` n'est pas connue : URI SIP ici)."""
+    donnees = {
         "event": nom,
         "internal_id": internal_id,
         "call_direction": "outgoing",
         "call_id": f"appel-{internal_id}",
-        "parsed_remote_uri": {"user": NUMERO_A, "host": DOMAINE},
         "sip_account": 1,
         **extra,
     }
+    if numero is not None:
+        donnees["parsed_remote_uri"] = f"sip:{numero}@{DOMAINE}"
+    return donnees
 
 
 async def poster(hass, client, ident: str, donnees: dict) -> None:
@@ -343,7 +345,7 @@ async def test_raccrochage_securite(hass, freezer, stdin, rappels, client):
     assert cle == "k1" and "Raccrochage de sécurité" in message
     assert NUMERO_A not in message and message.endswith("01")
     # La fin tardive du premier appel (jamais vu) n'est pas prise pour celle de B.
-    await poster(hass, client, GLOBAL, evenement("call_disconnected", 40))
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 40, NUMERO_B))
     assert len(rappels.issues) == 1 and telephone.occupe is True
 
 
@@ -421,9 +423,9 @@ async def test_annulation_raccroche_l_appel_en_cours(hass, stdin, rappels, clien
     await poster(hass, client, GLOBAL, evenement("call_disconnected", 21))
     assert rappels.ordre == []
     assert telephone.occupe is True and telephone.instantane()["contact"] == "b"
-    # Le webhook de B le lie à son identifiant.
+    # Le webhook de B le lie à son identifiant ; le global suit cet identifiant.
     await poster(hass, client, webhook_appel(stdin[2]), evenement("call_established", 22))
-    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 22, digit="1"))
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 22, None, digit="1"))
     assert rappels.touches == [("k1", "b")]
 
 
@@ -482,6 +484,51 @@ async def test_global_seul_route_vers_l_appel_en_cours(hass, stdin, rappels, cli
     assert telephone.occupe is False
 
 
+@pytest.mark.parametrize(
+    "champ, valeur",
+    [
+        ("parsed_remote_uri", "sip:+33600000001@sip.example.net"),
+        ("parsed_remote_uri", "0600000001"),
+        ("parsed_caller", "0033600000001"),
+        ("remote_uri", "<sip:0033600000001@192.168.1.10:5060>"),
+    ],
+)
+async def test_global_numero_distant_formes(hass, stdin, rappels, client, champ, valeur):
+    """Les 9 derniers chiffres du numéro distant suffisent (0033, +33, 0)."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    donnees = evenement("dtmf_digit", 9, None, digit="1") | {champ: valeur}
+    await poster(hass, client, GLOBAL, donnees)
+    assert rappels.touches == [("k1", "a")]
+
+
+async def test_global_autre_numero_ignore(hass, stdin, rappels, client):
+    """Un appel sortant étranger (autre automatisation, ancien appel resté
+    actif) ne libère pas l'appel en cours et n'acquitte rien."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k1", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 50, NUMERO_C))
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 50, NUMERO_C, digit="1"))
+    assert rappels.ordre == []
+    assert telephone.instantane()["contact"] == "a"
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+    # Le vrai appel est ensuite lié normalement.
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 51, NUMERO_A, digit="1"))
+    assert rappels.touches == [("k1", "a")]
+
+
+async def test_global_sans_numero_ignore(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 60, None))
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 60, "", digit="1"))
+    assert rappels.ordre == [] and telephone.occupe is True
+
+
 async def test_evenement_entrant_non_route(hass, stdin, rappels, client):
     telephone = await demarre(hass, rappels)
     telephone.appeler("k1", "a", NUMERO_A, "m", 2)
@@ -522,13 +569,28 @@ async def test_redemarrage_pendant_appel(hass, freezer, stdin, rappels, client):
     assert rappels.issues == []
     ((message, cle),) = rappels.journal
     assert cle == "k1" and NUMERO_A not in message
-    # La fin de l'appel raccroché arrive sur le global : elle ne libère pas B.
-    await poster(hass, client, GLOBAL, evenement("call_disconnected", 30))
+    # La fin de l'appel raccroché arrive sur le global : elle ne libère pas B,
+    # même si son numéro distant ressemblait à celui de B.
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 30, NUMERO_B))
     assert rappels.ordre == [] and telephone.occupe is True
     # Passé ce délai, le global seul lie de nouveau l'appel en cours.
     await avancer(hass, freezer, 20)
-    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 31, digit="1"))
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 31, NUMERO_B, digit="1"))
     assert rappels.touches == [("k2", "b")]
+
+
+async def test_redemarrage_journal_en_erreur_file_reprise(hass, stdin, rappels):
+    telephone = nouveau(hass, rappels)
+
+    def journal_en_erreur(message: str, cle: str) -> None:
+        raise RuntimeError("journal")
+
+    telephone._journaliser = journal_en_erreur
+    telephone.appeler("k2", "b", NUMERO_B, "m", 2)
+    with pytest.raises(RuntimeError):
+        await telephone.async_demarrer({"numero": NUMERO_A, "cle": "k1", "contact": "a"})
+    await hass.async_block_till_done()
+    assert commandes(stdin) == [("hangup", sip(NUMERO_A)), ("dial", sip(NUMERO_B))]
 
 
 async def test_redemarrage_ligne_libre(hass, stdin, rappels):
@@ -682,7 +744,7 @@ async def test_alerte_appelle_et_touche_1_acquitte(hass, freezer, hass_client_no
     await avancer(hass, freezer, 120)  # délai d'appel du premier rang
     (dial,) = stdin
     assert dial.data["input"]["number"] == sip(NUMERO_A)
-    assert dial.data["input"]["menu"]["message"] == f"{texte} Appuyez sur 1 pour acquitter."
+    assert dial.data["input"]["menu"]["message"] == f"{texte}. Appuyez sur 1 pour acquitter."
     # L'appel en cours est persisté avec la centrale.
     cle = centrale.etat_public()["alertes"][0]["cle"]
     assert centrale._instantane()["appel"] == {"numero": NUMERO_A, "cle": cle, "contact": "a"}

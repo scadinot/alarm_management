@@ -45,6 +45,12 @@ TEXTE_CASCADE_TERMINEE = "Cascade terminée sans acquittement"
 TEXTE_ESSAI_SANS_ACQUITTEMENT = "Essai sans acquittement"
 
 
+def _phrase(texte: str) -> str:
+    """Texte terminé par un point (pause de la synthèse vocale avant la consigne)."""
+    texte = texte.rstrip()
+    return texte if texte.endswith((".", "!", "?")) else f"{texte}."
+
+
 class Categorie(StrEnum):
     """Catégories d'alerte (spec § 5.1)."""
 
@@ -496,7 +502,7 @@ class Alertes:
         return Appeler(
             cle=alerte.cle,
             contact=c.ident,
-            message=self._texte(alerte.message) + SUFFIXE_VOIX,
+            message=_phrase(self._texte(alerte.message)) + SUFFIXE_VOIX,
             priorite=priorite,
         )
 

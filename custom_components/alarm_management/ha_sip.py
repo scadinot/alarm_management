@@ -10,7 +10,8 @@ d'arrivée.
 Chaque appel reçoit son webhook (``webhook_to_call``), enregistré pour sa
 durée ; ses événements arrivent aussi sur le webhook global (configuration,
 ``call_direction == "outgoing"``), routés vers l'appel en cours. L'appel est
-lié à l'``internal_id`` de son premier événement ; chaque événement
+lié à l'``internal_id`` de son premier événement (sur le global, seulement si
+son numéro distant est celui de l'appel : 9 derniers chiffres) ; chaque événement
 (``internal_id``, nom, touche) n'est traité qu'une fois et ceux d'un appel
 terminé sont ignorés.
 
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -58,6 +60,10 @@ MEMOIRE = 200
 # webhook global : l'appel suivant n'y adopte aucun identifiant pendant ce
 # délai (son propre webhook le lie quand même).
 DELAI_ORPHELIN = 15
+# Numéro distant d'un événement (webhook global), par ordre de préférence ;
+# comparé au numéro composé sur ses derniers chiffres (0033…, +33…, 0…).
+CHAMPS_NUMERO = ("parsed_remote_uri", "parsed_caller", "remote_uri")
+CHIFFRES_COMPARES = 9
 
 
 def _identifiant(donnees: Mapping[str, Any]) -> Any:
@@ -66,6 +72,33 @@ def _identifiant(donnees: Mapping[str, Any]) -> Any:
     if ident is None:
         ident = donnees.get("call_id")
     return ident if isinstance(ident, str | int) and not isinstance(ident, bool) else None
+
+
+def _chiffres(valeur: Any) -> str:
+    """Chiffres d'un numéro ou de la partie utilisateur d'une URI SIP
+    (``<sip:0033…@hôte:port>`` : l'hôte est écarté)."""
+    if not isinstance(valeur, str | int) or isinstance(valeur, bool):
+        return ""
+    texte = str(valeur).partition("@")[0]
+    return re.sub(r"\D", "", texte)
+
+
+def numero_distant(donnees: Mapping[str, Any]) -> str:
+    """Chiffres du premier champ de numéro distant renseigné ; vide sinon."""
+    for champ in CHAMPS_NUMERO:
+        if chiffres := _chiffres(donnees.get(champ)):
+            return chiffres
+    return ""
+
+
+def meme_numero(distant: str, numero: str) -> bool:
+    """Vrai si les 9 derniers chiffres de ``distant`` sont ceux de ``numero``."""
+    compose = re.sub(r"\D", "", numero)
+    return (
+        len(distant) >= CHIFFRES_COMPARES
+        and len(compose) >= CHIFFRES_COMPARES
+        and distant[-CHIFFRES_COMPARES:] == compose[-CHIFFRES_COMPARES:]
+    )
 
 
 def masquer(numero: str) -> str:
@@ -141,19 +174,25 @@ class TelephoneSip:
         (la ligne est libre) ; puis la file part."""
         if self._webhook_global:
             self._enregistrer(self._webhook_global, "ha-sip-ng", self._async_webhook_global)
-        if isinstance(appel_en_cours, Mapping):
-            numero = appel_en_cours.get("numero")
-            cle = appel_en_cours.get("cle")
-            if isinstance(numero, str) and numero:
-                self._noter_orphelin()
-                await self._async_commande(self._commande("hangup", numero))
-                if isinstance(cle, str) and cle:
-                    self._journaliser(
-                        f"Appel interrompu par le redémarrage, raccroché ({masquer(numero)})",
-                        cle,
-                    )
-        self._demarre = True
-        self._suivant()
+        try:
+            if isinstance(appel_en_cours, Mapping):
+                await self._async_raccrocher_restaure(appel_en_cours)
+        finally:
+            # Même si le journal échoue, la file part.
+            self._demarre = True
+            self._suivant()
+
+    async def _async_raccrocher_restaure(self, appel_en_cours: Mapping[str, Any]) -> None:
+        numero = appel_en_cours.get("numero")
+        cle = appel_en_cours.get("cle")
+        if not isinstance(numero, str) or not numero:
+            return
+        self._noter_orphelin()
+        await self._async_commande(self._commande("hangup", numero))
+        if isinstance(cle, str) and cle:
+            self._journaliser(
+                f"Appel interrompu par le redémarrage, raccroché ({masquer(numero)})", cle
+            )
 
     async def async_arreter(self) -> None:
         """Webhooks désenregistrés, minuterie annulée ; l'appel en cours reste
@@ -389,6 +428,11 @@ class TelephoneSip:
                     return  # doublon tardif d'un appel terminé
                 if self._maintenant() < self._orphelin_jusqu_a:
                     return  # peut-être l'appel raccroché sans identifiant connu
+                if not meme_numero(numero_distant(donnees), appel.numero):
+                    # Un autre appel sortant (autre automatisation, ancien
+                    # appel resté actif), ou sans numéro lisible : au pire,
+                    # l'appel finit par le raccrochage de sécurité.
+                    return
                 appel.internal_id = ident  # premier événement de l'appel
             elif appel.internal_id != ident:
                 return  # un autre appel

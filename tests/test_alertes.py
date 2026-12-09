@@ -245,7 +245,7 @@ def test_appel_voix_et_priorite():
     al = fabrique()
     al.ouvrir(Categorie.PANIQUE, "Panique (Anne) à 03:12", 0.0)
     (appel,) = [e for e in al.tic(120.0) if isinstance(e, Appeler)]
-    assert appel.message == "Panique (Anne) à 03:12 Appuyez sur 1 pour acquitter."
+    assert appel.message == "Panique (Anne) à 03:12. Appuyez sur 1 pour acquitter."
     assert appel.priorite == 1
 
 
