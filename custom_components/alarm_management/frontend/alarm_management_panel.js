@@ -40,7 +40,7 @@ const MAX_TEXTE = 300;
 const ERREURS_LIGNE = {
   entite_invalide: 'Entité à choisir (forme domaine.objet).',
   phrase_vide: 'Phrase à écrire.',
-  ligne_invalide: 'Ligne invalide.',
+  ligne_invalide: 'Ligne invalide',
 };
 
 /* ------------------------------------------------------------- formats */

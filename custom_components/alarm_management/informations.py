@@ -213,7 +213,7 @@ TROP_DE_LIGNES = f"{MAX_LIGNES} lignes au plus."
 _CHAMPS_INVALIDES = {
     "entite": "entité invalide",
     "attribut": "attribut invalide",
-    "decimales": "décimales invalides",
+    "decimales": "décimales invalide",
     "phrase": "phrase invalide",
     "si_inconnu": "si inconnu invalide",
     "cas": "cas invalide",
