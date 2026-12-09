@@ -22,7 +22,8 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from functools import partial
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeVar
+from uuid import uuid4
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
@@ -129,6 +130,8 @@ REFUS_PASSER_DELAI = "passer_delai"  # fin du délai refusée : la marche contin
 NOMS_MODES = {Mode.ABSENT: "Absent", Mode.NUIT: "Nuit", Mode.VACANCES: "Vacances"}
 # Raisons d'un refus de marche, en clair (``capteurs_ouverts`` : les noms).
 RAISONS_REFUS = {"mode_inactif": "mode inactif", "etat_incompatible": "centrale déjà en marche"}
+
+_T = TypeVar("_T")
 
 _ERREURS_RESTAURATION = (AssertionError, AttributeError, KeyError, TypeError, ValueError)
 
@@ -305,10 +308,13 @@ class Centrale:
                 )
             )
         # L'appel en cours avant l'arrêt est raccroché avant tout nouvel appel.
-        await self._alerteur.async_demarrer_telephone(self._appel_restaure)
+        try:
+            await self._alerteur.async_demarrer_telephone(self._appel_restaure)
+        except Exception:  # noqa: BLE001 - la centrale démarre quand même
+            _LOGGER.error("Démarrage du téléphone en échec", exc_info=True)
         self._appel_restaure = None
         # Les alertes reprennent leur cascade où elle en était, sans attendre.
-        self._alerteur.demarrer()
+        self._alertes_sures(self._alerteur.demarrer, publique=True)
 
     async def _async_ha_demarre(self, _hass: HomeAssistant) -> None:
         fin = min(self._maintenant() + STABILISATION, self._debut + STABILISATION_MAX)
@@ -344,7 +350,7 @@ class Centrale:
         self._piles.demarrer()
         # La surveillance de la chaîne d'alerte compte à partir de la fin de la
         # stabilisation.
-        self._alerteur.demarrer_chaine(fin)
+        self._alertes_sures(lambda: self._alerteur.demarrer_chaine(fin), publique=True)
         return effets
 
     async def async_arreter(self) -> None:
@@ -356,11 +362,17 @@ class Centrale:
         self._piles.arreter()
         self._commandes.arreter()
         self._automatismes.arreter()
-        self._alerteur.arreter()
-        await self._alerteur.async_arreter_telephone()
         self._annuler_minuterie()
         await self._sirenes.async_arreter()
         async with self._verrou:  # attend la fin d'un appel en cours
+            # Alertes et téléphone arrêtés sous le verrou seulement : une section
+            # en cours (code sous contrainte vérifié, déclenchement, arrêt) ouvre
+            # ou acquitte encore ses alertes, écrites juste après.
+            self._alertes_sures(self._alerteur.arreter, publique=True)
+            try:
+                await self._alerteur.async_arreter_telephone()
+            except Exception:  # noqa: BLE001 - l'état est écrit quand même
+                _LOGGER.error("Arrêt du téléphone en échec", exc_info=True)
             await self._stockage.async_ecrire_maintenant(self._instantane())
             await self._journal.async_ecrire_maintenant()
         self._ecouteurs.clear()
@@ -383,7 +395,7 @@ class Centrale:
                 self._machine = Machine(self._reglages, self._capteurs)
                 self._signaler_etat_illisible()
         self._piles.restaurer(donnees.get("piles"))
-        self._alerteur.restaurer(donnees.get("alertes"))
+        self._alertes_sures(lambda: self._alerteur.restaurer(donnees.get("alertes")))
         self._appel_restaure = donnees.get("appel")
 
     def _signaler_etat_illisible(self) -> None:
@@ -463,7 +475,7 @@ class Centrale:
                 self._appliquer(
                     self._machine.desarmer(self._maintenant(), par=sans_code_par)
                 )
-                self._alerteur.arret(sans_code_par)
+                self._alertes_sures(lambda: self._alerteur.arret(sans_code_par), publique=True)
                 return True
             if not code:
                 self._refuser(REFUS_CODE_REQUIS)
@@ -488,9 +500,9 @@ class Centrale:
             )
             # Sous contrainte, l'arrêt paraît normal ; l'alerte part en silence.
             if resultat.contrainte:
-                self._alerteur.contrainte(personne)
+                self._contrainte(personne, Moyen.ARRET)
             else:
-                self._alerteur.arret(personne.nom)
+                self._alertes_sures(lambda: self._alerteur.arret(personne.nom), publique=True)
             return True
 
     async def async_acquitter(self, code: str, source: str) -> bool:
@@ -512,10 +524,44 @@ class Centrale:
             personne = resultat.personne
             assert personne is not None
             if resultat.contrainte:
-                visibles = bool(self._alerteur.ouvertes())
-                self._alerteur.contrainte(personne, moyen=Moyen.CODE)
+                visibles = self._alertes_sures(
+                    lambda: bool(self._alerteur.ouvertes()), defaut=False
+                )
+                self._contrainte(personne, Moyen.CODE)
                 return visibles
-            return self._alerteur.acquitter_par(personne)
+            return self._alertes_sures(
+                lambda: self._alerteur.acquitter_par(personne), defaut=False
+            )
+
+    def _contrainte(self, personne: Personne, moyen: Moyen) -> None:
+        """Alerte silencieuse ; si elle n'a pas pu s'ouvrir, une entrée masquée
+        avec sa clé d'alerte la garde au journal (comme en 0.1.1). L'appelant
+        voit le même résultat que pour le code normal."""
+        if self._alertes_sures(
+            lambda: self._alerteur.contrainte(personne, moyen=moyen), defaut=False
+        ):
+            return
+        self._journaliser(
+            J_ALERTE,
+            "Arrêt sous contrainte" if moyen is Moyen.ARRET else "Acquittement sous contrainte",
+            par=personne.nom,
+            masque=True,
+            alerte=uuid4().hex,
+        )
+
+    def _alertes_sures(
+        self, action: Callable[[], _T], *, defaut: _T | None = None, publique: bool = False
+    ) -> _T | None:
+        """Appel à l'Alerteur : une erreur n'interrompt jamais la centrale. La
+        trace ne cite aucune alerte ; ``publique`` (l'appel ne peut concerner
+        une contrainte) : avec sa pile."""
+        try:
+            return action()
+        except Exception as err:  # noqa: BLE001 - la centrale passe avant les alertes
+            _LOGGER.error(
+                "Alertes en échec (%s)", type(err).__name__, exc_info=publique
+            )
+            return defaut
 
     @property
     def personnes(self) -> list[Personne]:
@@ -540,10 +586,13 @@ class Centrale:
             detail = "ouverts : " + ", ".join(self._nom(i) for i in donnees.get("capteurs", []))
         else:
             detail = RAISONS_REFUS.get(donnees.get("raison"), str(donnees.get("raison")))
-        self._alerteur.ouvrir(
-            Categorie.MARCHE_IMPOSSIBLE,
-            f"Mise en marche {NOMS_MODES[mode]} refusée ({source}) : {detail}",
-            repetition=source,
+        self._alertes_sures(
+            lambda: self._alerteur.ouvrir(
+                Categorie.MARCHE_IMPOSSIBLE,
+                f"Mise en marche {NOMS_MODES[mode]} refusée ({source}) : {detail}",
+                repetition=source,
+            ),
+            publique=True,
         )
 
     async def async_panique(self, *, par: str) -> None:
@@ -616,10 +665,13 @@ class Centrale:
             horodatage = self._journaliser(J_CODE, message, par=nom)
             self._emettre(EV_WRONG_CODE, {"source": source}, message, horodatage)
             if resultat.vient_de_bloquer:
-                self._alerteur.ouvrir(
-                    Categorie.DEFAUT,
-                    f"Essais de code : source {nom} bloquée 10 min",
-                    repetition=f"code_{source}",
+                self._alertes_sures(
+                    lambda: self._alerteur.ouvrir(
+                        Categorie.DEFAUT,
+                        f"Essais de code : source {nom} bloquée 10 min",
+                        repetition=f"code_{source}",
+                    ),
+                    publique=True,
                 )
             return None
         return resultat
@@ -701,8 +753,11 @@ class Centrale:
                 message,
                 horodatage,
             )
-            self._alerteur.ouvrir(
-                Categorie.MAINTENANCE, message, capteur=ident, repetition=ident
+            self._alertes_sures(
+                lambda: self._alerteur.ouvrir(
+                    Categorie.MAINTENANCE, message, capteur=ident, repetition=ident
+                ),
+                publique=True,
             )
         if not self._verrou.locked():  # sinon, la section en cours s'en charge
             self._persister()
@@ -784,7 +839,8 @@ class Centrale:
                     # Publication en échec ou non, l'alerte part.
                     self._alerteur.sur_evenement(effet)
                 except Exception:  # noqa: BLE001 - la sirène passe avant tout
-                    _LOGGER.error("Ouverture d'une alerte en échec")
+                    # Jamais une contrainte (EV_DURESS est écarté plus haut).
+                    _LOGGER.error("Ouverture d'une alerte en échec", exc_info=True)
         if echec:
             _LOGGER.error(
                 "Publication d'un événement de la centrale en échec", exc_info=erreur

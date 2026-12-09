@@ -89,6 +89,9 @@ PUSH_CRITIQUE: dict[str, Any] = {
 REPETITION_ENVOI = "envoi"
 REPETITION_TELEPHONE = "telephone"
 PREFIXE_CHAINE = "Chaîne d'alerte : "
+# Moteur en échec : la minuterie est reposée au plus tôt dans ce délai (pas de
+# boucle serrée si l'échec se répète, pas de cascade calée).
+RELANCE = 30.0
 # Menu vocal entrant : état lisible (comme le panneau), informations maison.
 ETATS_LISIBLES = {
     Etat.ARRETEE: "arrêtée",
@@ -368,14 +371,16 @@ class Alerteur:
         self._executer(lambda t: self._alertes.arret(t, par=par))
 
     @callback
-    def contrainte(self, personne: Personne, *, moyen: Moyen = Moyen.ARRET) -> None:
+    def contrainte(self, personne: Personne, *, moyen: Moyen = Moyen.ARRET) -> bool:
         """Code sous contrainte : ouvre (ou complète) l'alerte silencieuse ; les
-        alertes ouvertes paraissent acquittées par la personne (``moyen``)."""
+        alertes ouvertes paraissent acquittées par la personne (``moyen``).
+        Faux si le moteur n'a rien fait (en échec, ou Alerteur arrêté) : la
+        centrale garde alors une trace masquée."""
         texte = (
             "Alerte silencieuse : code sous contrainte saisi par "
             f"{personne.nom} à {heure_locale(self._maintenant())}"
         )
-        self._executer(
+        return self._executer(
             lambda t: self._alertes.contrainte(
                 t, contact=personne.ident, par=personne.nom, texte=texte, moyen=moyen
             )
@@ -535,25 +540,43 @@ class Alerteur:
 
     # ------------------------------------------------------------- effets
 
-    def _executer(self, action: Callable[[float], list[EffetAlerte]]) -> None:
+    def _executer(self, action: Callable[[float], list[EffetAlerte]]) -> bool:
         """Appelle le moteur, applique ses effets, puis minuterie, persistance
         et écouteurs (ces deux derniers par la section de la centrale si elle
-        est en cours)."""
+        est en cours). Faux si l'Alerteur est arrêté ou si le moteur a échoué :
+        la minuterie est reposée quand même (relance), la trace ne cite ni
+        l'alerte ni sa pile (elle pourrait concerner une contrainte)."""
         if self._arrete:
-            return
+            return False
         maintenant = self._maintenant()
-        self._appliquer(action(maintenant))
-        # Envois impossibles du lot : chaque alerte chaîne après lui. La sienne,
-        # si elle échoue à son tour, est absorbée par l'anti-répétition.
-        while self._chaines:
-            message, repetition = self._chaines.pop(0)
-            self._appliquer(
-                self._alertes.ouvrir(Categorie.CHAINE, message, maintenant, repetition=repetition)
-            )
-        self._reprogrammer()
-        if not self._centrale._verrou.locked():
-            self._centrale._persister()
-            self._centrale._notifier()
+        reussi = False
+        try:
+            self._appliquer(action(maintenant))
+            # Envois impossibles du lot : chaque alerte chaîne après lui. La
+            # sienne, si elle échoue à son tour, est absorbée par l'anti-répétition.
+            while self._chaines:
+                message, repetition = self._chaines.pop(0)
+                self._appliquer(
+                    self._alertes.ouvrir(
+                        Categorie.CHAINE, message, maintenant, repetition=repetition
+                    )
+                )
+            reussi = True
+        except Exception as err:  # noqa: BLE001 - une alerte ne casse ni la centrale ni la cascade
+            self._chaines.clear()
+            _LOGGER.error("Moteur d'alertes en échec (%s)", type(err).__name__)
+        finally:
+            try:
+                self._reprogrammer(relance=not reussi)
+            except Exception:  # noqa: BLE001 - ne cite aucune alerte
+                _LOGGER.error("Minuterie des alertes en échec", exc_info=True)
+            if not self._centrale._verrou.locked():
+                try:
+                    self._centrale._persister()
+                except Exception:  # noqa: BLE001 - ne cite aucune alerte
+                    _LOGGER.error("Persistance des alertes en échec", exc_info=True)
+                self._centrale._notifier()
+        return reussi
 
     def _appliquer(self, effets: list[EffetAlerte]) -> None:
         """Journal, bus, envois. Un effet en échec n'empêche pas les autres ;
@@ -595,7 +618,21 @@ class Alerteur:
                             ),
                         )
             except Exception:  # noqa: BLE001 - un effet ne bloque pas les autres
-                _LOGGER.error("Effet d'alerte en échec (%s)", type(effet).__name__)
+                # La pile seulement pour un effet qui ne touche pas une contrainte.
+                _LOGGER.error(
+                    "Effet d'alerte en échec (%s)",
+                    type(effet).__name__,
+                    exc_info=not self._touche_contrainte(effet, masquees),
+                )
+
+    @staticmethod
+    def _touche_contrainte(effet: EffetAlerte, masquees: set[str]) -> bool:
+        if isinstance(effet, Publier):
+            return (
+                effet.donnees.get("cle") in masquees
+                or effet.donnees.get("categorie") == Categorie.CONTRAINTE.value
+            )
+        return effet.cle in masquees
 
     def _cles_masquees(self) -> set[str]:
         """Clés des contraintes ouvertes (leurs entrées restent masquées)."""
@@ -700,14 +737,17 @@ class Alerteur:
 
     # ------------------------------------------------------------ minuterie
 
-    def _reprogrammer(self) -> None:
-        """Une seule minuterie, sur ``prochaine_echeance()`` (après ``demarrer``)."""
+    def _reprogrammer(self, *, relance: bool = False) -> None:
+        """Une seule minuterie, sur ``prochaine_echeance()`` (après ``demarrer``) ;
+        ``relance`` (moteur en échec) : au plus tôt dans ``RELANCE`` secondes."""
         self._annuler_minuterie()
         if not self._demarre or self._arrete:
             return
         echeance = self._alertes.prochaine_echeance()
         if echeance is None:
             return
+        if relance:
+            echeance = max(echeance, self._maintenant() + RELANCE)
         cible = echeance
 
         @callback

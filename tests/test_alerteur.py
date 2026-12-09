@@ -2,6 +2,7 @@
 secours, boutons, acquittement, contrainte, rechargement)."""
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -32,6 +33,7 @@ from test_centrale import (
     personne,
     stabiliser,
     telecommande,
+    traces,
 )
 
 TELECOMMANDE = "event.telecommande_entree"
@@ -616,3 +618,141 @@ async def test_contrainte_sans_destinataire_ni_notification_persistante(hass, fr
     masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
     assert "Aucune personne dans la cascade" in [e.message for e in masquees]
     assert not [e for e in centrale.journal.lire() if "Aucune personne" in e.message]
+
+
+# --- Relecture finale : course au déchargement ---------------------------------------
+
+
+async def desarmer_pendant_le_dechargement(hass, entree, code: str) -> None:
+    """Code vérifié lentement ; le déchargement commence pendant la
+    vérification et attend la fin de la section."""
+    centrale = entree.runtime_data
+    attente, entre = asyncio.Event(), asyncio.Event()
+    original = centrale._async_verifier
+
+    async def verifier_lentement(*args, **kwargs):
+        entre.set()
+        await attente.wait()
+        return await original(*args, **kwargs)
+
+    centrale._async_verifier = verifier_lentement
+    desarmer = hass.async_create_task(centrale.async_desarmer(code=code, source="panneau"))
+    await entre.wait()
+    decharger = hass.async_create_task(hass.config_entries.async_unload(entree.entry_id))
+    while not centrale._arretee:
+        await asyncio.sleep(0)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    attente.set()
+    assert await desarmer
+    assert await decharger
+    await hass.async_block_till_done()
+
+
+async def test_contrainte_pendant_le_dechargement_non_perdue(hass, freezer):
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    await desarmer_pendant_le_dechargement(hass, entree, CONTRAINTE_A)
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert "Alerte silencieuse" in services["mobile_app_b"][-1].data["message"]
+
+    assert await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    assert [o["categorie"] for o in entree.runtime_data.alerteur.ouvertes(publiques=False)] == [
+        "contrainte"
+    ]
+
+
+async def test_arret_pendant_le_dechargement_acquitte(hass, freezer):
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+    acquittees = async_capture_events(hass, f"{DOMAIN}_alert_acknowledged")
+    await declencher(hass, centrale)
+    await desarmer_pendant_le_dechargement(hass, entree, CODE_A)
+    assert [(e.data["par"], e.data["moyen"]) for e in acquittees] == [("A", "arret")]
+
+    assert await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    assert entree.runtime_data.alerteur.ouvertes(publiques=False) == []
+    await avancer(hass, freezer, 400)
+    assert services["mobile_app_b"] == []
+
+
+# --- Relecture finale : appels au moteur protégés -----------------------------------
+
+
+async def test_moteur_en_echec_la_cascade_reprend(hass, freezer, caplog):
+    """Une exception du moteur au réveil ne cale pas la cascade : la minuterie
+    est reposée (relance), la trace ne cite pas l'alerte."""
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+    await declencher(hass, centrale)
+    moteur = centrale.alerteur._alertes
+    original = moteur.tic
+    echecs: list[float] = []
+
+    def tic(maintenant: float):
+        if not echecs:
+            echecs.append(maintenant)
+            raise RuntimeError("Intrusion : Baie")
+        return original(maintenant)
+
+    moteur.tic = tic
+    await avancer(hass, freezer, 120)  # appel de A dû : le moteur échoue
+    assert echecs
+    await avancer(hass, freezer, 30)
+    await avancer(hass, freezer, 30)  # t0 + 180 s : rang 2
+    (vers_b,) = services["mobile_app_b"]
+    assert vers_b.data["message"].startswith("Intrusion : Baie")
+    assert "Moteur d'alertes en échec (RuntimeError)" in traces(caplog)
+    assert "Intrusion : Baie" not in traces(caplog)
+
+
+async def test_contrainte_en_echec_entree_masquee_et_arret_normal(hass, freezer, caplog):
+    """Si l'alerte silencieuse ne peut s'ouvrir, l'arrêt reste normal pour
+    l'appelant et une entrée masquée « Arrêt sous contrainte » la garde
+    (comme en 0.1.1)."""
+    tous = capturer_tout(hass)
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+
+    def en_echec(*args, **kwargs):
+        raise RuntimeError("contrainte")
+
+    centrale.alerteur._alertes.contrainte = en_echec
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    assert await centrale.async_desarmer(code=CONTRAINTE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.ARRETEE
+    (masquee,) = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
+    assert masquee.message == "Arrêt sous contrainte" and masquee.alerte and masquee.par == "A"
+    assert not [e for e in centrale.journal.lire() if "contrainte" in e.message.lower()]
+    bus = json.dumps([(e.event_type, dict(e.data)) for e in tous], default=str).lower()
+    assert "contrainte" not in bus and "duress" not in bus
+    assert "contrainte" not in traces(caplog).lower()
+
+    # Par l'action d'acquittement : même retour que le code normal.
+    await declencher(hass, centrale)
+    assert await centrale.async_acquitter(CONTRAINTE_A, "service")
+    masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
+    assert sorted(e.message for e in masquees) == [
+        "Acquittement sous contrainte",
+        "Arrêt sous contrainte",
+    ]
+    assert len({e.alerte for e in masquees}) == 2
+
+
+async def test_arret_en_echec_du_cote_des_alertes_arret_normal(hass, freezer, caplog):
+    entree, services = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+    await declencher(hass, centrale)
+
+    def en_echec(*args, **kwargs):
+        raise RuntimeError("arret")
+
+    centrale.alerteur._alertes.arret = en_echec
+    assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert centrale.machine.etat is Etat.ARRETEE
+    assert "Moteur d'alertes en échec (RuntimeError)" in traces(caplog)
