@@ -1,4 +1,4 @@
-"""Appels d'alerte par l'app ha-sip-ng (spec § 6, § 11).
+"""Appels d'alerte et menu entrant par l'app ha-sip-ng (spec § 6, § 8, § 11).
 
 Les commandes partent par ``hassio.addon_stdin`` (``dial``, ``hangup``), en
 tâches suivies de l'entrée et dans l'ordre d'envoi (un ``hangup`` précède
@@ -23,6 +23,18 @@ menu ne se déclenche jamais avec ``repeat_message``) : ``sans_touche`` si
 l'appel a été décroché, ``sans_reponse`` sinon. Aucun rappel n'est fait
 pendant ``appeler`` ou ``annuler`` (l'Alerteur est alors en plein lot
 d'effets). Le journal ne cite jamais un numéro en clair.
+
+Appels entrants (``incoming_call`` sur le webhook global, § 8) : un appelant
+connu (numéro d'une personne, 9 derniers chiffres) est décroché (``answer``,
+``number`` = ``internal_id``) sur un menu en lecture seule (1 état, 5
+informations, 0 raccrocher) dont les textes sont lus au décroché ; un inconnu
+n'est pas décroché (journal : ses 2 derniers chiffres seulement). Rien n'est
+décroché pendant un appel d'alerte ni pendant un autre appel entrant. L'appel
+entrant décroché retient la file jusqu'à sa fin (``call_disconnected``, sur
+son webhook ou sur le global avec son ``internal_id``, prise une seule fois) ou
+jusqu'à son raccrochage de sécurité (*durée maximale d'appel entrant*). Il ne
+figure pas dans l'instantané : un redémarrage n'a rien à raccrocher (l'appelant
+reste dans le menu, qui finit par « 0 » ou à son raccrochage).
 """
 from __future__ import annotations
 
@@ -53,6 +65,10 @@ EVENEMENTS_APPEL = ("ring_timeout", "call_established", "dtmf_digit", "call_disc
 TOUCHE_ACQUITTER = "1"
 MENU_TIMEOUT = 60
 MESSAGE_ACQUITTE = "Alerte acquittée. Au revoir."
+MESSAGE_ACCUEIL = (
+    "Bonjour. Tapez 1 pour l'état de l'alarme, 5 pour les informations, 0 pour raccrocher."
+)
+MESSAGE_FIN = "Au revoir."
 # Mémoire des appels terminés (leurs doublons tardifs sur le webhook global).
 MEMOIRE = 200
 # Après le raccrochage d'un appel dont l'identifiant est inconnu (aucun
@@ -122,8 +138,17 @@ class _Appel:
     vus: set[tuple[Any, Any, Any]] = field(default_factory=set)  # événements traités
 
 
+@dataclass(eq=False)
+class _Entrant:
+    """Appel entrant décroché (menu en lecture seule)."""
+
+    internal_id: Any
+    nom: str
+    webhook: str
+
+
 class TelephoneSip:
-    """Appels sortants d'alerte (et, plus tard, entrants) par ha-sip-ng."""
+    """Appels sortants d'alerte et appels entrants (menu) par ha-sip-ng."""
 
     def __init__(
         self,
@@ -139,7 +164,10 @@ class TelephoneSip:
         duree_entrant: int,
         sur_touche: Callable[[str, str], None],
         sur_issue: Callable[[str, str, str], None],
-        journaliser: Callable[[str, str], None],
+        journaliser: Callable[[str, str | None], None],
+        appelants: Callable[[], Mapping[str, str]],
+        texte_etat: Callable[[], str],
+        texte_informations: Callable[[], str],
         sur_changement: Callable[[], None] | None = None,
     ) -> None:
         self._hass = hass
@@ -150,11 +178,17 @@ class TelephoneSip:
         self._webhook_global = webhook_global
         self._sonnerie = sonnerie
         self._duree_max = duree_max
-        self.duree_entrant = duree_entrant  # appels entrants (Tâche 7)
+        self._duree_entrant = duree_entrant
         self._sur_touche = sur_touche
         self._sur_issue = sur_issue
         self._journaliser = journaliser
         self._sur_changement = sur_changement
+        self._appelants = appelants
+        self._texte_etat = texte_etat
+        self._texte_informations = texte_informations
+        self._entrant: _Entrant | None = None
+        self._securite_entrant: CALLBACK_TYPE | None = None
+        self._entrants_vus: deque[Any] = deque(maxlen=MEMOIRE)
         self._file: list[_Appel] = []
         self._en_cours: _Appel | None = None
         self._ordre = 0
@@ -199,6 +233,7 @@ class TelephoneSip:
         dans l'instantané (raccroché au prochain démarrage)."""
         self._arrete = True
         self._annuler_securite()
+        self._annuler_securite_entrant()
         for ident in self._webhooks:
             webhook.async_unregister(self._hass, ident)
         self._webhooks.clear()
@@ -242,8 +277,15 @@ class TelephoneSip:
             self._journaliser(f"Appel vers {masquer(appel.numero)} raccroché : annulé", cle)
 
     def _suivant(self) -> None:
-        """Compose l'appel suivant si la ligne est libre."""
-        if not self._demarre or self._arrete or self._en_cours is not None or not self._file:
+        """Compose l'appel suivant si la ligne est libre (ni appel d'alerte,
+        ni appel entrant décroché)."""
+        if (
+            not self._demarre
+            or self._arrete
+            or self._en_cours is not None
+            or self._entrant is not None
+            or not self._file
+        ):
             return
         appel = self._file.pop(0)
         self._en_cours = appel
@@ -323,6 +365,40 @@ class TelephoneSip:
         )
         return donnees
 
+    def _commande_entrante(self, commande: str, internal_id: Any) -> dict[str, Any]:
+        """Commande sur un appel entrant : ``number`` = son ``internal_id``."""
+        return {"addon": self._slug, "input": {"command": commande, "number": internal_id}}
+
+    def _answer(self, entrant: _Entrant) -> dict[str, Any]:
+        """Décroché sur le menu en lecture seule (textes lus maintenant)."""
+        donnees = self._commande_entrante("answer", entrant.internal_id)
+        donnees["input"].update(
+            {
+                "webhook_to_call": {"call_disconnected": entrant.webhook},
+                "menu": {
+                    "id": "accueil",
+                    "message": MESSAGE_ACCUEIL,
+                    "language": "fr-FR",
+                    "timeout": MENU_TIMEOUT,
+                    "post_action": "repeat_message",
+                    "choices": {
+                        "1": {
+                            "id": "etat",
+                            "message": self._texte_etat(),
+                            "post_action": "return",
+                        },
+                        "5": {
+                            "id": "informations",
+                            "message": self._texte_informations(),
+                            "post_action": "return",
+                        },
+                        "0": {"id": "fin", "message": MESSAGE_FIN, "post_action": "hangup"},
+                    },
+                },
+            }
+        )
+        return donnees
+
     async def _async_commande(self, donnees: dict[str, Any]) -> bool:
         """Envoi à l'app (dans l'ordre) ; faux si l'app n'est pas configurée
         ou si le service est absent ou en erreur. La trace ne cite ni le
@@ -371,6 +447,27 @@ class TelephoneSip:
             self._securite()
             self._securite = None
 
+    @callback
+    def _raccrochage_securite_entrant(self, _instant: datetime) -> None:
+        self._securite_entrant = None
+        entrant = self._entrant
+        if entrant is None or self._arrete:
+            return
+        # Le hangup part avant l'appel d'alerte qui attendait la ligne.
+        self._entry.async_create_task(
+            self._hass,
+            self._async_commande(self._commande_entrante("hangup", entrant.internal_id)),
+            f"{DOMAIN} raccrochage",
+            eager_start=False,
+        )
+        self._liberer_entrant(entrant)
+        self._journaliser(f"Raccrochage de sécurité de l'appel entrant de {entrant.nom}", None)
+
+    def _annuler_securite_entrant(self) -> None:
+        if self._securite_entrant is not None:
+            self._securite_entrant()
+            self._securite_entrant = None
+
     # ------------------------------------------------------------ webhooks
 
     def _enregistrer(self, ident: str, nom: str, gestionnaire: Any) -> None:
@@ -409,11 +506,22 @@ class TelephoneSip:
             appel.internal_id = ident_appel  # ce webhook fait foi
         self._traiter(appel, donnees)
 
+    async def _async_webhook_entrant(
+        self, _hass: HomeAssistant, ident: str, request: Request
+    ) -> None:
+        """Webhook d'un appel entrant décroché : sa fin libère la ligne."""
+        donnees = await self._async_lire(request)
+        entrant = self._entrant
+        if donnees is None or entrant is None or entrant.webhook != ident or self._arrete:
+            return
+        if donnees.get("event") == "call_disconnected":
+            self._liberer_entrant(entrant)
+
     async def _async_webhook_global(
         self, _hass: HomeAssistant, _ident: str, request: Request
     ) -> None:
-        """Webhook global : appels sortants routés vers l'appel en cours ;
-        appels entrants pour la Tâche 7."""
+        """Webhook global : appels sortants routés vers l'appel en cours,
+        appels entrants vers le menu."""
         donnees = await self._async_lire(request)
         if donnees is None or self._arrete:
             return
@@ -440,8 +548,82 @@ class TelephoneSip:
         elif direction == "incoming":
             self._evenement_entrant(donnees)
 
+    # ------------------------------------------------------ appels entrants
+
     def _evenement_entrant(self, donnees: dict[str, Any]) -> None:
-        """Appel entrant (menu en lecture seule, Tâche 7) : rien encore."""
+        """Événement d'un appel entrant reçu sur le webhook global."""
+        ident = _identifiant(donnees)
+        if ident is None:
+            return  # sans identifiant, ni décroché ni raccrochage possibles
+        if donnees.get("event") == "incoming_call":
+            self._appel_entrant(ident, donnees)
+            return
+        entrant = self._entrant
+        if (
+            donnees.get("event") == "call_disconnected"
+            and entrant is not None
+            and entrant.internal_id == ident
+        ):
+            self._liberer_entrant(entrant)
+
+    def _appel_entrant(self, ident: Any, donnees: dict[str, Any]) -> None:
+        """Décroche un appelant connu si la ligne est libre ; un inconnu est
+        refusé (inscrit une fois)."""
+        if ident in self._entrants_vus or (
+            self._entrant is not None and self._entrant.internal_id == ident
+        ):
+            return  # doublon, ou appel déjà traité
+        numero = numero_distant(donnees)
+        nom = self._appelant(numero)
+        if nom is None:
+            self._entrants_vus.append(ident)
+            fin = f"…{numero[-2:]}" if len(numero) >= 2 else "numéro masqué"
+            self._journaliser(f"Appel entrant refusé ({fin})", None)
+            return
+        if self._en_cours is not None or self._entrant is not None or not self._slug:
+            # Ligne prise : pas de décroché (ha-sip-ng peut le renvoyer, il
+            # sera de nouveau examiné).
+            return
+        entrant = _Entrant(ident, nom, f"{PREFIXE_WEBHOOK}{uuid4().hex}")
+        commande = self._answer(entrant)  # textes lus avant de prendre la ligne
+        self._entrant = entrant
+        self._enregistrer(entrant.webhook, "Appel entrant", self._async_webhook_entrant)
+        self._securite_entrant = async_call_later(
+            self._hass, self._duree_entrant, self._raccrochage_securite_entrant
+        )
+        self._entry.async_create_task(
+            self._hass,
+            self._async_decrocher(entrant, commande),
+            f"{DOMAIN} décroché",
+            eager_start=False,
+        )
+        self._journaliser(f"Appel entrant de {nom}", None)
+
+    def _appelant(self, numero: str) -> str | None:
+        """Nom de la personne dont le numéro est ``numero`` (9 derniers chiffres)."""
+        for telephone, nom in self._appelants().items():
+            if meme_numero(numero, telephone):
+                return nom
+        return None
+
+    async def _async_decrocher(self, entrant: _Entrant, commande: dict[str, Any]) -> None:
+        if await self._async_commande(commande):
+            return
+        # Décroché impossible : la file n'attend pas le raccrochage de sécurité.
+        if not self._arrete and self._entrant is entrant:
+            self._liberer_entrant(entrant)
+
+    def _liberer_entrant(self, entrant: _Entrant) -> None:
+        """Fin de l'appel entrant (une seule fois) : webhook retiré, minuterie
+        annulée, la file reprend."""
+        if self._entrant is not entrant:
+            return
+        self._annuler_securite_entrant()
+        webhook.async_unregister(self._hass, entrant.webhook)
+        self._webhooks.discard(entrant.webhook)
+        self._entrants_vus.append(entrant.internal_id)
+        self._entrant = None
+        self._suivant()
 
     # ----------------------------------------------------------- événements
 

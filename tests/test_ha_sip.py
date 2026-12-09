@@ -19,6 +19,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.alarm_management.const import DOMAIN
 from custom_components.alarm_management.ha_sip import TelephoneSip
+from custom_components.alarm_management.machine import Mode
 from test_alerteur import contact, declencher, heure
 from test_centrale import (
     BAIE,
@@ -58,7 +59,7 @@ class Rappels:
     def issue(self, cle: str, contact_: str, issue: str) -> None:
         self.ordre.append(("issue", cle, contact_, issue))
 
-    def journaliser(self, message: str, cle: str) -> None:
+    def journaliser(self, message: str, cle: str | None) -> None:
         self.journal.append((message, cle))
 
     @property
@@ -111,6 +112,9 @@ def nouveau(hass: HomeAssistant, rappels: Rappels, **reglages) -> TelephoneSip:
         "sonnerie": 30,
         "duree_max": 60,
         "duree_entrant": 300,
+        "appelants": lambda: {NUMERO_A: "A", NUMERO_B: "B"},
+        "texte_etat": lambda: "Alarme arrêtée.",
+        "texte_informations": lambda: "Aucune information configurée.",
     }
     parametres.update(reglages)
     telephone = TelephoneSip(
@@ -159,6 +163,40 @@ def evenement(nom: str, internal_id: int = 7, numero: str | None = NUMERO_A, **e
     if numero is not None:
         donnees["parsed_remote_uri"] = f"sip:{numero}@{DOMAINE}"
     return donnees
+
+
+def entrant(
+    nom: str = "incoming_call", internal_id: int = 12, appelant: str | None = NUMERO_A, **extra
+) -> dict:
+    """Charge d'un événement d'appel entrant, dans la forme relevée sur la
+    vraie installation (``parsed_caller`` au format ``0033…``)."""
+    donnees = {
+        "event": nom,
+        "internal_id": internal_id,
+        "call_direction": "incoming",
+        "sip_account": 1,
+        **extra,
+    }
+    if appelant is not None:
+        donnees["caller"] = f"<sip:{appelant}@{DOMAINE}>"
+        donnees["parsed_caller"] = appelant
+    return donnees
+
+
+def menu_entrant(etat: str, informations: str) -> dict:
+    return {
+        "id": "accueil",
+        "message": "Bonjour. Tapez 1 pour l'état de l'alarme, 5 pour les informations, "
+        "0 pour raccrocher.",
+        "language": "fr-FR",
+        "timeout": 60,
+        "post_action": "repeat_message",
+        "choices": {
+            "1": {"id": "etat", "message": etat, "post_action": "return"},
+            "5": {"id": "informations", "message": informations, "post_action": "return"},
+            "0": {"id": "fin", "message": "Au revoir.", "post_action": "hangup"},
+        },
+    }
 
 
 async def poster(hass, client, ident: str, donnees: dict) -> None:
@@ -696,6 +734,208 @@ async def test_service_en_erreur_echec(hass, rappels):
     assert telephone.instantane()["contact"] == "b"
 
 
+# --- Appels entrants (menu en lecture seule) ------------------------------------
+
+
+def commande_entrante(stdin: list[ServiceCall], rang: int = 0) -> ServiceCall:
+    appel = stdin[rang]
+    assert appel.data["input"]["command"] == "answer"
+    return appel
+
+
+async def test_entrant_connu_decroche_menu(hass, stdin, rappels, client):
+    etats = iter(["Alarme arrêtée.", "Alarme en marche Absent."])
+    telephone = await demarre(
+        hass,
+        rappels,
+        texte_etat=lambda: next(etats),
+        texte_informations=lambda: "Il fait beau.",
+    )
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_A))
+
+    (answer,) = stdin
+    ident = answer.data["input"]["webhook_to_call"]["call_disconnected"]
+    assert IDENTIFIANT.fullmatch(ident)
+    assert answer.data == {
+        "addon": SLUG,
+        "input": {
+            "command": "answer",
+            "number": 12,
+            "webhook_to_call": {"call_disconnected": ident},
+            "menu": menu_entrant("Alarme arrêtée.", "Il fait beau."),
+        },
+    }
+    # Journal en clair : un appel entrant ne relève d'aucune alerte.
+    assert rappels.journal == [("Appel entrant de A", None)]
+    assert rappels.ordre == []
+    # L'appel entrant n'est pas un appel d'alerte : rien à persister.
+    assert telephone.occupe is False and telephone.instantane() is None
+
+    # Les textes sont lus à chaque décroché.
+    await poster(hass, client, ident, entrant("call_disconnected", 12))
+    await poster(hass, client, GLOBAL, entrant(internal_id=13, appelant=NUMERO_B))
+    assert commande_entrante(stdin, 1).data["input"]["menu"]["choices"]["1"]["message"] == (
+        "Alarme en marche Absent."
+    )
+    assert rappels.journal[-1] == ("Appel entrant de B", None)
+
+
+@pytest.mark.parametrize(
+    "enregistre", ["+33600000001", "+33 6 00 00 00 01", "0600000001", "0033600000001"]
+)
+async def test_entrant_formes_du_numero(hass, stdin, rappels, client, enregistre):
+    """Le numéro de la personne, sous toutes ses formes, reconnaît l'appelant
+    présenté en ``0033…`` (9 derniers chiffres)."""
+    await demarre(hass, rappels, appelants=lambda: {enregistre: "A"})
+    await poster(hass, client, GLOBAL, entrant(appelant=NUMERO_A))
+    assert commandes(stdin) == [("answer", 12)]
+    assert rappels.journal == [("Appel entrant de A", None)]
+
+
+async def test_entrant_inconnu_refuse_numero_masque(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=20, appelant="0033611223399"))
+    assert stdin == []
+    assert rappels.journal == [("Appel entrant refusé (…99)", None)]
+    # Le doublon du même appel n'est pas inscrit deux fois.
+    await poster(hass, client, GLOBAL, entrant(internal_id=20, appelant="0033611223399"))
+    assert len(rappels.journal) == 1
+    # Numéro masqué par l'appelant : refusé aussi.
+    await poster(hass, client, GLOBAL, entrant(internal_id=21, appelant=None))
+    assert rappels.journal[-1] == ("Appel entrant refusé (numéro masqué)", None)
+    # Sa fin ne libère rien et la ligne reste libre : l'alerte part aussitôt.
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 20, "0033611223399"))
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+
+
+async def test_entrant_raccrochage_securite(hass, freezer, stdin, rappels, client):
+    telephone = await demarre(hass, rappels, duree_entrant=120)
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+
+    await avancer(hass, freezer, 119)
+    assert commandes(stdin) == [("answer", 12)]
+    await avancer(hass, freezer, 1)
+    # hangup de l'appel entrant : number = internal_id ; puis la file reprend.
+    assert commandes(stdin) == [("answer", 12), ("hangup", 12), ("dial", sip(NUMERO_A))]
+    assert stdin[1].data == {"addon": SLUG, "input": {"command": "hangup", "number": 12}}
+    assert rappels.journal[-1] == ("Raccrochage de sécurité de l'appel entrant de A", None)
+    assert rappels.ordre == []
+    # Sa fin, tardive, ne libère pas l'appel d'alerte.
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 12))
+    assert telephone.instantane()["contact"] == "a"
+
+
+async def test_entrant_retarde_la_file(hass, freezer, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))
+    ident = webhook_appel(stdin[0])
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    assert commandes(stdin) == [("answer", 12)]  # l'alerte attend la fin de l'appel entrant
+    assert telephone.occupe is False
+
+    # Touches et fin d'un autre appel entrant : la ligne reste prise.
+    await poster(hass, client, GLOBAL, entrant("dtmf_digit", 12, digit="1"))
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 99, NUMERO_B))
+    assert commandes(stdin) == [("answer", 12)]
+    assert rappels.ordre == []  # le menu entrant n'acquitte rien
+
+    await poster(hass, client, ident, entrant("call_disconnected", 12))
+    assert commandes(stdin) == [("answer", 12), ("dial", sip(NUMERO_A))]
+    # La même fin, en double sur le global : libérée une seule fois.
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 12))
+    assert telephone.instantane()["contact"] == "a" and rappels.ordre == []
+    # Plus de raccrochage de sécurité de l'appel entrant.
+    await avancer(hass, freezer, 20)
+    await poster(hass, client, webhook_appel(stdin[1]), evenement("call_established"))
+    await avancer(hass, freezer, 290)
+    assert ("hangup", 12) not in commandes(stdin)
+
+
+async def test_entrant_fin_par_le_global(hass, stdin, rappels, client):
+    """Repli : le ``webhook_to_call`` non honoré, la fin arrive sur le global."""
+    telephone = await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 12))
+    assert commandes(stdin) == [("answer", 12), ("dial", sip(NUMERO_A))]
+
+
+async def test_entrant_pendant_appel_sortant_ignore(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_B))
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+    assert rappels.journal == []
+    # L'appel d'alerte continue normalement.
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("dtmf_digit", digit="1"))
+    assert rappels.touches == [("k1", "a")]
+    # Fin de l'appel d'alerte : l'appel entrant ignoré n'est pas décroché après coup.
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("call_disconnected"))
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+    assert telephone.occupe is False
+
+
+async def test_entrant_pendant_appel_entrant_ignore(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_A))
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_A))  # doublon
+    await poster(hass, client, GLOBAL, entrant(internal_id=13, appelant=NUMERO_B))
+    assert commandes(stdin) == [("answer", 12)]
+    assert rappels.journal == [("Appel entrant de A", None)]
+    # La fin du second, jamais décroché, ne libère pas le premier.
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 13, NUMERO_B))
+    assert commandes(stdin) == [("answer", 12)]
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 12))
+    assert commandes(stdin) == [("answer", 12), ("dial", sip(NUMERO_A))]
+    # Un incoming_call tardif de l'appel fini n'est pas décroché de nouveau.
+    await poster(hass, client, webhook_appel(stdin[1]), evenement("call_disconnected"))
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_A))
+    assert commandes(stdin) == [("answer", 12), ("dial", sip(NUMERO_A))]
+
+
+async def test_entrant_decroche_en_echec_libere_la_ligne(hass, rappels, client):
+    recus: list[ServiceCall] = []
+
+    async def addon_stdin(appel: ServiceCall) -> None:
+        recus.append(appel)
+        if len(recus) == 1:
+            raise HomeAssistantError("app arrêtée")
+
+    hass.services.async_register("hassio", "addon_stdin", addon_stdin)
+    telephone = await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    # Le décroché a échoué : l'alerte n'attend pas le raccrochage de sécurité.
+    assert commandes(recus) == [("answer", 12), ("dial", sip(NUMERO_A))]
+
+
+async def test_entrant_sans_identifiant_ignore(hass, stdin, rappels, client):
+    await demarre(hass, rappels)
+    donnees = entrant()
+    del donnees["internal_id"]
+    await poster(hass, client, GLOBAL, donnees)
+    assert stdin == [] and rappels.journal == []
+
+
+async def test_entrant_arret_annule_le_raccrochage_de_securite(
+    hass, freezer, stdin, rappels, client
+):
+    telephone = await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))
+    await telephone.async_arreter()
+    await avancer(hass, freezer, 400)
+    assert commandes(stdin) == [("answer", 12)]
+
+
 # --- Branchement sur l'Alerteur --------------------------------------------------
 
 OPTIONS_SIP = {
@@ -705,7 +945,7 @@ OPTIONS_SIP = {
 }
 
 
-async def preparer_sip(hass, freezer, *, telephone_b: str | None = NUMERO_B):
+async def preparer_sip(hass, freezer, *, telephone_b: str | None = NUMERO_B, **options):
     notifications = {
         nom: async_mock_service(hass, "notify", nom)
         for nom in ("mobile_app_a", "mobile_app_b", "secours")
@@ -726,7 +966,7 @@ async def preparer_sip(hass, freezer, *, telephone_b: str | None = NUMERO_B):
         contact("b", "B", rang=2, notify="notify.mobile_app_b", telephone=telephone_b),
         secours="notify.secours",
         rodage=False,
-        **OPTIONS_SIP,
+        **(OPTIONS_SIP | options),
     )
     await stabiliser(hass, freezer)
     return entree, notifications
@@ -873,3 +1113,73 @@ async def test_sans_app_telephone_non_configure(hass, freezer):
     assert [
         e for e in entree.runtime_data.journal.lire() if "téléphone non configuré" in e.message
     ]
+
+
+# --- Menu entrant branché sur l'Alerteur ----------------------------------------
+
+
+async def test_informations_modele_rendu(hass, freezer, hass_client_no_auth):
+    stdin = async_mock_service(hass, "hassio", "addon_stdin")
+    entree, _ = await preparer_sip(hass, freezer, informations="Il fait {{ 19 + 1 }} degrés.")
+    centrale = entree.runtime_data
+    client = await hass_client_no_auth()
+    await poster(hass, client, GLOBAL, entrant(appelant=NUMERO_B))
+
+    menu = commande_entrante(stdin).data["input"]["menu"]
+    assert menu == menu_entrant(centrale.alerteur.texte_etat(), "Il fait 20 degrés.")
+    assert menu["choices"]["1"]["message"].startswith("Alarme arrêtée.")
+    # Entrée en clair, rattachée à aucune alerte.
+    (inscrite,) = [e for e in centrale.journal.lire() if e.message == "Appel entrant de B"]
+    assert inscrite.type == "appel" and not inscrite.masque and inscrite.alerte is None
+
+
+async def test_informations_vides(hass, freezer):
+    entree, _ = await preparer_sip(hass, freezer, informations="  ")
+    assert entree.runtime_data.alerteur.texte_informations() == "Aucune information configurée."
+
+
+@pytest.mark.parametrize("modele", ["Il fait {{ 19 + }} degrés.", "{{ 1 / 0 }}"])
+async def test_informations_modele_en_erreur(hass, freezer, caplog, modele):
+    entree, _ = await preparer_sip(hass, freezer, informations=modele)
+    assert entree.runtime_data.alerteur.texte_informations() == "Informations indisponibles."
+    assert "Informations du menu entrant indisponibles" in caplog.text
+
+
+async def test_menu_entrant_modele_en_erreur_decroche_quand_meme(
+    hass, freezer, hass_client_no_auth
+):
+    stdin = async_mock_service(hass, "hassio", "addon_stdin")
+    await preparer_sip(hass, freezer, informations="{{ 1 / 0 }}")
+    client = await hass_client_no_auth()
+    await poster(hass, client, GLOBAL, entrant(appelant=NUMERO_A))
+    choix = commande_entrante(stdin).data["input"]["menu"]["choices"]
+    assert choix["5"]["message"] == "Informations indisponibles."
+
+
+async def test_texte_etat_marche_et_dernier_evenement(hass, freezer):
+    entree, _ = await preparer_sip(hass, freezer)
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.ABSENT, code=None, source="panneau", sans_delai=True)
+    await hass.async_block_till_done()
+    assert centrale.alerteur.texte_etat() == (
+        f"Alarme en marche Absent. Dernier événement : Marche Absent à {heure()}."
+    )
+
+
+async def test_texte_etat_jamais_une_contrainte(hass, freezer):
+    entree, _ = await preparer_sip(hass, freezer)
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.ABSENT, code=None, source="panneau", sans_delai=True)
+    assert await centrale.async_desarmer(code=CONTRAINTE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert [o["categorie"] for o in centrale.alerteur.ouvertes(publiques=False)] == [
+        "contrainte"
+    ]
+    texte = centrale.alerteur.texte_etat()
+    assert texte == f"Alarme arrêtée. Dernier événement : Arrêt par A à {heure()}."
+    assert "contrainte" not in texte.lower() and "silencieuse" not in texte.lower()
+
+
+async def test_appelants_personnes_avec_telephone(hass, freezer):
+    entree, _ = await preparer_sip(hass, freezer, telephone_b=None)
+    assert entree.runtime_data.alerteur.appelants() == {NUMERO_A: "A"}

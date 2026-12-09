@@ -12,6 +12,10 @@ sont masquées jusqu'à sa fermeture, aucun événement ne la cite et l'échec
 d'une de ses notifications n'ouvre pas d'alerte *chaîne* (qui préviendrait le
 premier rang, son auteur compris, et le secours) : il est seulement inscrit,
 masqué. Aucune trace ne cite une alerte (message ou catégorie).
+
+Il fournit aussi au menu vocal entrant (spec § 8) ses appelants, l'état de
+l'alarme (``etat_public`` : jamais une contrainte) et les informations maison
+(modèle Jinja des options, rendu au décroché).
 """
 from __future__ import annotations
 
@@ -22,8 +26,10 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import TemplateError
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
 from .alertes import (
@@ -49,6 +55,7 @@ from .const import (
     CONF_DELAI_SUIVANT,
     CONF_DUREE_APPEL,
     CONF_DUREE_ENTRANT,
+    CONF_INFORMATIONS,
     CONF_RODAGE,
     CONF_SECOURS,
     CONF_SIP_APP,
@@ -60,7 +67,7 @@ from .const import (
     OPTIONS_PAR_DEFAUT,
 )
 from .ha_sip import TelephoneSip
-from .machine import EV_PANIC, EV_SENSOR_FAULT, EV_TRIGGERED, Evenement, Mode
+from .machine import EV_PANIC, EV_SENSOR_FAULT, EV_TRIGGERED, Etat, Evenement, Mode
 
 if TYPE_CHECKING:
     from .centrale import Centrale
@@ -78,6 +85,19 @@ PUSH_CRITIQUE: dict[str, Any] = {
 REPETITION_ENVOI = "envoi"
 REPETITION_TELEPHONE = "telephone"
 PREFIXE_CHAINE = "Chaîne d'alerte : "
+# Menu vocal entrant : état lisible (comme le panneau), informations maison.
+ETATS_LISIBLES = {
+    Etat.ARRETEE: "arrêtée",
+    Etat.MISE_EN_MARCHE: "en cours de mise en marche",
+    Etat.ABSENT: "en marche",
+    Etat.NUIT: "en marche",
+    Etat.VACANCES: "en marche",
+    Etat.EN_ATTENTE: "en délai d'entrée",
+    Etat.DECLENCHEE: "déclenchée",
+}
+ETATS_AVEC_MODE = (Etat.MISE_EN_MARCHE, Etat.ABSENT, Etat.NUIT, Etat.VACANCES)
+INFORMATIONS_ABSENTES = "Aucune information configurée."
+INFORMATIONS_EN_ERREUR = "Informations indisponibles."
 
 
 def tag(cle: str) -> str:
@@ -138,6 +158,7 @@ class Alerteur:
         )
         self._contacts = _contacts(personnes)
         self._secours = _service(options.get(CONF_SECOURS))
+        self._informations = options.get(CONF_INFORMATIONS) or ""
         self._alertes = Alertes(self._reglages, self._contacts, heure_locale)
         # Téléphone : sans app, domaine ou webhook, un appel est inscrit impossible.
         self.telephone: TelephoneSip | None = self._creer_telephone(options)
@@ -188,6 +209,9 @@ class Alerteur:
             sur_touche=self.touche,
             sur_issue=self.issue_appel,
             journaliser=self._journaliser_appel,
+            appelants=self.appelants,
+            texte_etat=self.texte_etat,
+            texte_informations=self.texte_informations,
             sur_changement=self._appel_change,
         )
 
@@ -394,13 +418,16 @@ class Alerteur:
         personne = self._personnes.get(contact)
         return personne.nom if personne is not None else contact
 
-    def _journaliser_appel(self, message: str, cle: str) -> None:
+    def _journaliser_appel(self, message: str, cle: str | None) -> None:
         """Entrée d'appel du téléphone : masquée tant que son alerte est une
-        contrainte ouverte."""
+        contrainte ouverte ; en clair et sans alerte pour un appel entrant."""
         from .centrale import J_APPEL  # import différé : centrale importe ce module
 
         self._centrale._journaliser(
-            J_APPEL, message, masque=cle in self._cles_masquees(), alerte=cle
+            J_APPEL,
+            message,
+            masque=bool(cle) and cle in self._cles_masquees(),
+            alerte=cle or None,
         )
 
     def _appel_change(self) -> None:
@@ -429,6 +456,45 @@ class Alerteur:
                 cle, t, par=personne.nom, contact=personne.ident, moyen=moyen
             )
         )
+
+    # ---------------------------------------------------------- menu entrant
+
+    def appelants(self) -> dict[str, str]:
+        """Numéro → nom des personnes qui ont un téléphone (rang et canaux
+        indifférents) : les seules décrochées par le menu entrant."""
+        return {p.telephone: p.nom for p in self._personnes.values() if p.telephone}
+
+    def texte_etat(self) -> str:
+        """Choix 1 du menu entrant : état et dernier événement publics (jamais
+        une contrainte)."""
+        from .centrale import NOMS_MODES  # import différé : centrale importe ce module
+
+        public = self._centrale.etat_public()
+        etat = Etat(public["etat"])
+        texte = f"Alarme {ETATS_LISIBLES.get(etat, etat.value)}"
+        if etat in ETATS_AVEC_MODE and public.get("mode"):
+            mode = Mode(public["mode"])
+            texte += f" {NOMS_MODES.get(mode, mode.value)}"
+        texte += "."
+        dernier = public.get("dernier_evenement") or {}
+        message = (dernier.get("message") or "").strip().rstrip(".")
+        instant = dt_util.parse_datetime(dernier.get("horodatage") or "")
+        if message and instant is not None:
+            a = dt_util.as_local(instant).strftime("%H:%M")
+            texte += f" Dernier événement : {message} à {a}."
+        return texte
+
+    def texte_informations(self) -> str:
+        """Choix 5 du menu entrant : modèle des options, rendu maintenant."""
+        modele = str(self._informations).strip()
+        if not modele:
+            return INFORMATIONS_ABSENTES
+        try:
+            rendu = Template(modele, self._hass).async_render(parse_result=False)
+        except TemplateError as err:
+            _LOGGER.warning("Informations du menu entrant indisponibles : %s", err)
+            return INFORMATIONS_EN_ERREUR
+        return str(rendu).strip() or INFORMATIONS_ABSENTES
 
     # ------------------------------------------------------------- effets
 
