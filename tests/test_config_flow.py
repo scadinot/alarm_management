@@ -82,16 +82,43 @@ def _sous_entrees(entree, type_):
     return [s for s in entree.subentries.values() if s.subentry_type == type_]
 
 
+async def _page(hass, result, page):
+    """Ouvre une page du menu des réglages ; rend son formulaire."""
+    assert result["type"] is FlowResultType.MENU, result
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": page}
+    )
+    assert result["type"] is FlowResultType.FORM, result
+    assert result["step_id"] == page
+    return result
+
+
+async def _reglages(hass, entree, pages, *, enregistrer=True):
+    """Parcourt le menu des réglages : valide chaque page donnée avec sa saisie,
+    puis « Valider et enregistrer ». Rend le formulaire d'une page refusée."""
+    result = await hass.config_entries.options.async_init(entree.entry_id)
+    for page, saisie in pages.items():
+        result = await _page(hass, result, page)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], saisie
+        )
+        if result["type"] is not FlowResultType.MENU:
+            return result
+    if not enregistrer:
+        return result
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "enregistrer"}
+    )
+
+
 # --- Options ----------------------------------------------------------------
 
 
 async def test_options_ecrit_toutes_les_cles(hass, entree):
     entree.add_to_hass(hass)
-    result = await hass.config_entries.options.async_init(entree.entry_id)
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
+    result = await _reglages(
+        hass,
+        entree,
         {
             "modes": {
                 "armed_away_actif": True,
@@ -154,14 +181,118 @@ async def test_options_heure_nuit_vide(hass, entree):
     entree.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(entree.entry_id)
     # Valeurs actuelles en défaut : le formulaire vide garde les réglages.
-    assert _defaut(result["data_schema"], "armed_away_delai_sortie") == 60
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
+    formulaire = await _page(hass, result, "modes")
+    assert _defaut(formulaire["data_schema"], "armed_away_delai_sortie") == 60
+    result = await _reglages(
+        hass,
+        entree,
         {"modes": {}, "sirene": {}, "surveillance": {}, "automatismes": {}, "alertes": {}, "rodage": {}},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert dict(entree.options) == OPTIONS_PAR_DEFAUT
     assert entree.options["heure_nuit"] is None
+
+
+async def test_options_menu_des_reglages(hass, entree):
+    entree.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entree.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "init"
+    assert result["menu_options"] == [
+        "modes",
+        "sirene",
+        "surveillance",
+        "automatismes",
+        "alertes",
+        "rodage",
+        "enregistrer",
+    ]
+
+
+async def test_options_page_revient_au_menu_sans_enregistrer(hass, entree):
+    entree.add_to_hass(hass)
+    avant = copy.deepcopy(dict(entree.options))
+    result = await _reglages(
+        hass, entree, {"surveillance": {"seuil_pile": 35}}, enregistrer=False
+    )
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "init"
+    # Rien n'est écrit avant « Valider et enregistrer ».
+    assert dict(entree.options) == avant
+
+
+async def test_options_page_reouverte_montre_la_saisie_en_attente(hass, entree):
+    entree.add_to_hass(hass)
+    result = await _reglages(
+        hass, entree, {"surveillance": {"seuil_pile": 35}}, enregistrer=False
+    )
+    formulaire = await _page(hass, result, "surveillance")
+    assert _defaut(formulaire["data_schema"], "seuil_pile") == 35
+
+
+async def test_options_enregistrer_ecrit_toutes_les_pages(hass, entree):
+    entree.add_to_hass(hass)
+    result = await _reglages(
+        hass,
+        entree,
+        {
+            "surveillance": {"seuil_pile": 35},
+            "rodage": {"rodage": False},
+            "alertes": dict(ALERTES),
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    options = dict(entree.options)
+    assert _structure(options) == _structure(OPTIONS_PAR_DEFAUT)
+    assert options["seuil_pile"] == 35
+    assert options["rodage"] is False
+    assert options["sip_webhook"] == "ha_sip_abc"
+    # Les pages non ouvertes gardent leurs réglages.
+    assert options["modes"] == OPTIONS_PAR_DEFAUT["modes"]
+    assert options["supervision_minutes"] == OPTIONS_PAR_DEFAUT["supervision_minutes"]
+
+
+async def test_options_enregistrer_sans_changement(hass, entree):
+    entree.add_to_hass(hass)
+    avant = copy.deepcopy(dict(entree.options))
+    result = await _reglages(hass, entree, {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entree.options) == avant
+
+
+async def test_options_page_refusee_puis_corrigee(hass, entree):
+    entree.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entree.entry_id)
+    result = await _page(hass, result, "alertes")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**ALERTES, "sip_webhook": "ha sip!"}
+    )
+    # Refusée : la page reste ouverte, avec la saisie.
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "alertes"
+    assert result["errors"] == {"sip_webhook": "webhook_invalide"}
+    assert _suggere(result["data_schema"], "sip_webhook") == "ha sip!"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], dict(ALERTES)
+    )
+    assert result["type"] is FlowResultType.MENU
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "enregistrer"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entree.options["sip_webhook"] == "ha_sip_abc"
+
+
+async def test_options_champ_facultatif_vide_retire(hass, entree):
+    """Un champ facultatif vidé sur sa page est retiré, pas gardé."""
+    entree.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entree, options={**entree.options, "heure_nuit": "22:30", "sirenes": ["siren.a"]}
+    )
+    result = await _reglages(hass, entree, {"automatismes": {}, "sirene": {}})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entree.options["heure_nuit"] is None
+    assert entree.options["sirenes"] == []
 
 
 # --- Personnes ----------------------------------------------------------------
@@ -1076,9 +1207,10 @@ async def test_formulaires_serialisables(hass, entree):
 
     entree.add_to_hass(hass)
     hass.states.async_set("binary_sensor.salon", "off", {"device_class": "motion"})
-    formulaires = [
-        await hass.config_entries.options.async_init(entree.entry_id),
-    ]
+    formulaires = []
+    for page in ("modes", "sirene", "surveillance", "automatismes", "alertes", "rodage"):
+        menu = await hass.config_entries.options.async_init(entree.entry_id)
+        formulaires.append(await _page(hass, menu, page))
     for type_ in ("personne", "capteur", "telecommande", "clavier"):
         formulaires.append(
             await hass.config_entries.subentries.async_init(
@@ -1087,7 +1219,7 @@ async def test_formulaires_serialisables(hass, entree):
         )
     formulaires.append(
         await hass.config_entries.subentries.async_configure(
-            formulaires[2]["flow_id"], {"entite": "binary_sensor.salon", "type": "porte"}
+            formulaires[7]["flow_id"], {"entite": "binary_sensor.salon", "type": "porte"}
         )
     )
     for formulaire in formulaires:
@@ -1101,17 +1233,8 @@ async def test_formulaires_serialisables(hass, entree):
 async def test_options_sirene_switch_acceptee(hass, entree):
     """Spec § 5.6 : une sirène peut être une entité siren ou, à défaut, switch."""
     entree.add_to_hass(hass)
-    result = await hass.config_entries.options.async_init(entree.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {
-            "modes": {},
-            "sirene": {"sirenes": ["siren.entree", "switch.sirene_garage"]},
-            "surveillance": {},
-            "automatismes": {},
-            "alertes": {},
-            "rodage": {},
-        },
+    result = await _reglages(
+        hass, entree, {"sirene": {"sirenes": ["siren.entree", "switch.sirene_garage"]}}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entree.options["sirenes"] == ["siren.entree", "switch.sirene_garage"]
@@ -1236,12 +1359,7 @@ ALERTES = {
 
 async def _options_alertes(hass, entree, alertes):
     entree.add_to_hass(hass)
-    result = await hass.config_entries.options.async_init(entree.entry_id)
-    return await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {"modes": {}, "sirene": {}, "surveillance": {}, "automatismes": {},
-         "alertes": alertes, "rodage": {}},
-    )
+    return await _reglages(hass, entree, {"alertes": alertes})
 
 
 async def test_options_alertes_enregistrees(hass, entree):
@@ -1323,9 +1441,34 @@ def test_libelle_duree_maximale_appel_entrant():
         "translations/fr.json": ("Durée maximale d'un appel entrant", "raccroch"),
     }
     for fichier, (libelle, aide) in attendus.items():
-        alertes = json.loads((racine / fichier).read_text(encoding="utf-8"))["options"]["step"][
-            "init"
-        ]["sections"]["alertes"]
+        alertes = json.loads((racine / fichier).read_text(encoding="utf-8"))["options"][
+            "step"
+        ]["alertes"]
         assert alertes["data"]["duree_entrant"] == libelle, fichier
         texte = alertes["data_description"]["duree_entrant"]
         assert aide in texte and "alert" not in texte.lower(), fichier
+
+
+async def test_libelles_du_menu_et_des_pages(hass, entree):
+    """Chaque entrée du menu et chaque champ de chaque page a son libellé,
+    dans les trois fichiers de traduction ; le rodage ne parle plus de 0.1.0."""
+    from pathlib import Path
+
+    entree.add_to_hass(hass)
+    racine = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    menu = await hass.config_entries.options.async_init(entree.entry_id)
+    champs = {}
+    for page in menu["menu_options"]:
+        if page == "enregistrer":
+            continue
+        ouverte = await hass.config_entries.options.async_init(entree.entry_id)
+        formulaire = await _page(hass, ouverte, page)
+        champs[page] = set(_marqueurs(formulaire["data_schema"]))
+    for fichier in ("strings.json", "translations/en.json", "translations/fr.json"):
+        etapes = json.loads((racine / fichier).read_text(encoding="utf-8"))["options"]["step"]
+        assert set(etapes["init"]["menu_options"]) == set(menu["menu_options"]), fichier
+        assert etapes["init"]["title"], fichier
+        for page, cles in champs.items():
+            assert etapes[page]["title"], (fichier, page)
+            assert set(etapes[page]["data"]) == cles, (fichier, page)
+        assert "0.1.0" not in etapes["rodage"]["data_description"]["rodage"], fichier

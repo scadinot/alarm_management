@@ -6,7 +6,7 @@
 
 Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la **centrale d'alarme** de la maison : modes **Absent**, **Nuit** et **Vacances**, délais de sortie et d'entrée, capteurs typés (ouvertures, mouvement, sabotage, fumée, fuite), codes par personne avec code sous contrainte, clavier et télécommandes Zigbee, sirène, journal et panneau latéral. L'état de l'alarme survit aux redémarrages.
 
-> **Version 0.2.0 : lot 2, les alertes.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.1**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
+> **Version 0.2.1 : lot 2, les alertes, avec les réglages en menu.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.2**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
 
 ## Table des matières
 
@@ -98,9 +98,11 @@ Tout se fait par l'interface. Les options se règlent par **Configurer** sur l'e
 
 ### Entrée principale et options
 
+**Configurer** sur l'entrée ouvre le menu **Réglages de l'alarme** : six pages (Modes, Sirène, Surveillance, Automatismes, Alertes et téléphone, Rodage) et **Valider et enregistrer**. Chaque page s'ouvre pré-remplie et revient au menu une fois validée ; ses changements restent **en attente** jusqu'à « Valider et enregistrer », qui écrit tout d'un coup et ne recharge l'entrée qu'une fois. Fermer la fenêtre sans valider abandonne les changements.
+
 Valeurs par défaut :
 
-| Section | Réglage | Défaut |
+| Page | Réglage | Défaut |
 |---|---|---|
 | Modes | Absent : actif, délai de sortie, délai d'entrée | oui, 60 s, 30 s |
 | Modes | Nuit : actif, délai de sortie, délai d'entrée | oui, 0 s, 30 s |
@@ -125,7 +127,7 @@ Valeurs par défaut :
 
 Les délais et durées vont de 0 à 3 600 s. Un mode désactivé n'accepte aucune mise en marche et n'a pas de capteur « Prête ».
 
-Section **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 600 s, la sonnerie de 10 à 120 s, la durée maximale d'un appel d'alerte de 20 à 300 s, celle d'un appel entrant de 60 à 1 800 s. Tant que l'app, le domaine SIP ou le webhook ne sont pas renseignés, les appels et le menu entrant sont désactivés et la chaîne d'alerte est indisponible ; **les notifications marchent quand même**. Le message d'informations est un modèle Jinja ; un modèle invalide est refusé à l'enregistrement. L'identifiant du webhook ne contient que des lettres, des chiffres, `-` et `_`.
+Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 600 s, la sonnerie de 10 à 120 s, la durée maximale d'un appel d'alerte de 20 à 300 s, celle d'un appel entrant de 60 à 1 800 s. Tant que l'app, le domaine SIP ou le webhook ne sont pas renseignés, les appels et le menu entrant sont désactivés et la chaîne d'alerte est indisponible ; **les notifications marchent quand même**. Le message d'informations est un modèle Jinja ; un modèle invalide est refusé dès la validation de la page. L'identifiant du webhook ne contient que des lettres, des chiffres, `-` et `_`.
 
 ### Sous-entrée Personne
 
@@ -139,7 +141,7 @@ Section **Alertes et téléphone** : le délai avant le premier appel va de 0 à
 | Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
 | Numéro de téléphone | Enregistré au format `0033…` : numéro appelé par les alertes vocales, et numéro reconnu à l'appel entrant. |
 | Rang dans la cascade d'appels | **0 = hors cascade** (défaut : une personne n'entre dans la cascade que si on l'y met) ; 1 est prévenu en premier. Plusieurs personnes au même rang sont prévenues ensemble. |
-| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.1. |
+| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.2. |
 
 Deux personnes ne peuvent pas avoir le même code, ni un code égal au code maître d'un clavier.
 
@@ -196,7 +198,7 @@ Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reç
 
 ## Alertes
 
-Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.1** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
+Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.2** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
 
 ### Catégories
 
@@ -259,7 +261,7 @@ Si le code sous contrainte est saisi alors qu'une alerte est déjà ouverte (un 
 
 ### Service de secours
 
-Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. En 0.2.0, il tient la place des SMS en attendant la 0.2.1.
+Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.2.
 
 ### Surveillance de la chaîne
 
@@ -284,7 +286,7 @@ Les notifications d'alerte sont envoyées en niveau d'interruption `critical`. P
 
 L'intégration pilote ha-sip-ng par `hassio.addon_stdin` (`dial`, `answer`, `hangup`). **Les réglages de l'app ne sont pas modifiés** : ils contiennent le mot de passe SIP, que vous seul saisissez.
 
-- Dans les options de l'intégration, section **Alertes et téléphone** : identifiant de l'app, domaine SIP, numéro de compte, capteur d'enregistrement, et **webhook global**. Pour ce dernier, **reprenez l'identifiant du webhook global déjà configuré dans ha-sip-ng** : l'intégration l'enregistre à la place de l'automatisation qui le portait. Home Assistant refuse deux destinataires pour un même webhook : voir l'[ordre de la mise en service](#mise-en-service-de-la-020).
+- Dans les réglages de l'intégration, page **Alertes et téléphone** : identifiant de l'app, domaine SIP, numéro de compte, capteur d'enregistrement, et **webhook global**. Pour ce dernier, **reprenez l'identifiant du webhook global déjà configuré dans ha-sip-ng** : l'intégration l'enregistre à la place de l'automatisation qui le portait. Home Assistant refuse deux destinataires pour un même webhook : voir l'[ordre de la mise en service](#mise-en-service-de-la-020).
 - La ligne OVH Découverte n'accepte **qu'un appel à la fois** : un appel entrant pendant un appel d'alerte trouve la ligne occupée.
 
 ### Appels d'alerte
@@ -321,7 +323,7 @@ Ce menu change les numéros de l'ancien menu (1 batteries, 2 alarme, 3 températ
 1. **Mettre à jour** l'intégration par HACS (sans redémarrer tout de suite).
 2. **Supprimer** `automation.menu_vocal_sur_appel_entrant`, **avant** le redémarrage qui charge la 0.2.0.
 3. **Redémarrer** Home Assistant.
-4. **Régler** : dans les options, section **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours, message d'informations) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
+4. **Régler** : dans les réglages, page **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours, message d'informations) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
 5. **Essayer**, en gardant le [mode rodage](#mode-rodage) actif au début :
    - le menu entrant (appelez depuis un numéro connu : touches 1, 5 et 0) ;
    - le bouton **Essai de la chaîne d'alerte** : notification et appel vers le premier rang, une fois en tapant 1, une fois sans répondre (messagerie) ;
@@ -501,7 +503,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Limites connues
 
-- **Pas de SMS en 0.2.0** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.1 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
+- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.2 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
 - **Un seul appel à la fois** (ligne OVH Découverte) : un appel entrant pendant un appel d'alerte trouve la ligne occupée, et les appels d'alerte attendent la fin d'un appel entrant.
 - Le menu entrant est en **lecture seule** : pas de marche, d'arrêt ni d'acquittement par téléphone avant le lot 3.
 - Les **notifications critiques** ne sonnent en mode silencieux que si l'iPhone l'autorise pour l'application Companion.
@@ -536,7 +538,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Feuille de route
 
-Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.1), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
+Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.2), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
 
 ## Changelog
 

@@ -103,6 +103,8 @@ LIBELLES: dict[Categorie, str] = {
     Categorie.CHAINE: "Chaîne d'alerte",
     Categorie.ESSAI: "Essai",
 }
+# Libellés masculins : « Essai acquitté », pas « acquittée ».
+MASCULINS = frozenset({Categorie.INCENDIE, Categorie.DEFAUT, Categorie.ESSAI})
 
 
 class Moyen(StrEnum):
@@ -635,13 +637,14 @@ class Alertes:
         del self._alertes[alerte.cle]
         heure = self.format_heure(maintenant)
         libelle = LIBELLES[alerte.categorie]
+        acquitte = "acquitté" if alerte.categorie in MASCULINS else "acquittée"
         cat = alerte.categorie.value
         # Close, une contrainte n'est plus masquée.
         effets: list[EffetAlerte] = [
             AnnulerAppels(alerte.cle),
             Inscrire(
                 alerte.cle,
-                f"{libelle} acquittée par {par} ({LIBELLES_MOYEN[moyen]}) à {heure}",
+                f"{libelle} {acquitte} par {par} ({LIBELLES_MOYEN[moyen]}) à {heure}",
                 False,
             ),
             Publier(

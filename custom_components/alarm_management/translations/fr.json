@@ -14,101 +14,109 @@
     "step": {
       "init": {
         "title": "Réglages de l'alarme",
-        "sections": {
-          "modes": {
-            "name": "Modes",
-            "description": "Délais en secondes.",
-            "data": {
-              "armed_away_actif": "Absent : actif",
-              "armed_night_actif": "Nuit : actif",
-              "armed_vacation_actif": "Vacances : actif",
-              "armed_away_delai_sortie": "Absent : délai de sortie",
-              "armed_night_delai_sortie": "Nuit : délai de sortie",
-              "armed_vacation_delai_sortie": "Vacances : délai de sortie",
-              "armed_away_delai_entree": "Absent : délai d'entrée",
-              "armed_night_delai_entree": "Nuit : délai d'entrée",
-              "armed_vacation_delai_entree": "Vacances : délai d'entrée"
-            }
-          },
-          "sirene": {
-            "name": "Sirène",
-            "description": "Durées en secondes.",
-            "data": {
-              "sirenes": "Sirènes",
-              "armed_away_duree_sirene": "Absent : durée de sirène",
-              "armed_night_duree_sirene": "Nuit : durée de sirène",
-              "armed_vacation_duree_sirene": "Vacances : durée de sirène",
-              "duree_panique": "Durée de sirène de panique"
-            },
-            "data_description": {
-              "sirenes": "Entités siren ou, à défaut, switch."
-            }
-          },
-          "surveillance": {
-            "name": "Surveillance",
-            "data": {
-              "supervision_minutes": "Défaut d'un capteur injoignable après",
-              "seuil_pile": "Seuil de pile faible",
-              "fenetre_groupe": "Fenêtre des groupes"
-            },
-            "data_description": {
-              "fenetre_groupe": "Secondes pendant lesquelles deux capteurs d'un même groupe doivent se déclencher."
-            }
-          },
-          "automatismes": {
-            "name": "Automatismes",
-            "data": {
-              "proposer_au_depart": "Proposer la marche au départ de tous",
-              "marche_auto_minutes": "Marche Absent automatique après",
-              "heure_nuit": "Heure de mise en marche Nuit",
-              "action_nuit": "À l'heure de nuit"
-            },
-            "data_description": {
-              "marche_auto_minutes": "Minutes sans réponse ; 0 = jamais.",
-              "heure_nuit": "Vide = pas de mise en marche Nuit."
-            }
-          },
-          "alertes": {
-            "name": "Alertes et téléphone",
-            "description": "Délais et durées en secondes. Les appels passent par l'add-on SIP de HA.",
-            "data": {
-              "sip_app": "Identifiant de l'add-on SIP",
-              "sip_domaine": "Domaine SIP",
-              "sip_compte": "Numéro de compte SIP",
-              "sip_webhook": "Webhook des appels entrants",
-              "sip_enregistrement": "Capteur d'enregistrement",
-              "secours": "Service de notification de secours",
-              "delai_appel": "Délai avant le premier appel",
-              "delai_suivant": "Délai avant la personne suivante",
-              "sonnerie": "Durée de sonnerie",
-              "duree_appel": "Durée maximale d'un appel",
-              "duree_entrant": "Durée maximale d'un appel entrant",
-              "informations": "Message d'informations"
-            },
-            "data_description": {
-              "sip_app": "Identifiant de l'add-on SIP, par exemple c7744bff_ha-sip-ng.",
-              "sip_domaine": "Domaine du fournisseur SIP.",
-              "sip_compte": "Numéro du compte (1 à 9) utilisé pour appeler.",
-              "sip_webhook": "Identifiant du webhook qui reçoit les appels entrants : lettres, chiffres, - et _.",
-              "sip_enregistrement": "Capteur qui indique si le compte SIP est enregistré.",
-              "secours": "Par exemple notify.notification_free. Utilisé quand un appel est impossible.",
-              "delai_appel": "Secondes entre l'alerte et le premier appel ; 0 à 3600.",
-              "delai_suivant": "Secondes avant d'appeler la personne suivante ; 0 à 3600.",
-              "sonnerie": "Secondes de sonnerie ; 10 à 120.",
-              "duree_appel": "Secondes ; 20 à 300.",
-              "duree_entrant": "Secondes ; un appel entrant décroché (menu vocal en lecture seule) est raccroché au bout de cette durée si l'appelant n'a pas raccroché ; 60 à 1800.",
-              "informations": "Modèle facultatif lu à la personne qui décroche."
-            }
-          },
-          "rodage": {
-            "name": "Rodage",
-            "data": {
-              "rodage": "Mode rodage"
-            },
-            "data_description": {
-              "rodage": "Sirène inhibée (un déclenchement, une panique ou un essai sont seulement inscrits au journal) et état déclenché non renvoyé au clavier, pendant que l'ancienne centrale reste en service. Aucune alerte à distance en 0.1.0 : elles arrivent avec le lot 2 et iront alors à vous seul pendant le rodage."
-            }
-          }
+        "description": "Choisissez une page à modifier, puis « Valider et enregistrer ». Rien n'est écrit avant ; fermer cette fenêtre abandonne les changements.",
+        "menu_options": {
+          "modes": "Modes",
+          "sirene": "Sirène",
+          "surveillance": "Surveillance",
+          "automatismes": "Automatismes",
+          "alertes": "Alertes et téléphone",
+          "rodage": "Rodage",
+          "enregistrer": "Valider et enregistrer"
+        }
+      },
+      "modes": {
+        "title": "Modes",
+        "description": "Délais en secondes.",
+        "data": {
+          "armed_away_actif": "Absent : actif",
+          "armed_night_actif": "Nuit : actif",
+          "armed_vacation_actif": "Vacances : actif",
+          "armed_away_delai_sortie": "Absent : délai de sortie",
+          "armed_night_delai_sortie": "Nuit : délai de sortie",
+          "armed_vacation_delai_sortie": "Vacances : délai de sortie",
+          "armed_away_delai_entree": "Absent : délai d'entrée",
+          "armed_night_delai_entree": "Nuit : délai d'entrée",
+          "armed_vacation_delai_entree": "Vacances : délai d'entrée"
+        }
+      },
+      "sirene": {
+        "title": "Sirène",
+        "description": "Durées en secondes.",
+        "data": {
+          "sirenes": "Sirènes",
+          "armed_away_duree_sirene": "Absent : durée de sirène",
+          "armed_night_duree_sirene": "Nuit : durée de sirène",
+          "armed_vacation_duree_sirene": "Vacances : durée de sirène",
+          "duree_panique": "Durée de sirène de panique"
+        },
+        "data_description": {
+          "sirenes": "Entités siren ou, à défaut, switch."
+        }
+      },
+      "surveillance": {
+        "title": "Surveillance",
+        "data": {
+          "supervision_minutes": "Défaut d'un capteur injoignable après",
+          "seuil_pile": "Seuil de pile faible",
+          "fenetre_groupe": "Fenêtre des groupes"
+        },
+        "data_description": {
+          "fenetre_groupe": "Secondes pendant lesquelles deux capteurs d'un même groupe doivent se déclencher."
+        }
+      },
+      "automatismes": {
+        "title": "Automatismes",
+        "data": {
+          "proposer_au_depart": "Proposer la marche au départ de tous",
+          "marche_auto_minutes": "Marche Absent automatique après",
+          "heure_nuit": "Heure de mise en marche Nuit",
+          "action_nuit": "À l'heure de nuit"
+        },
+        "data_description": {
+          "marche_auto_minutes": "Minutes sans réponse ; 0 = jamais.",
+          "heure_nuit": "Vide = pas de mise en marche Nuit."
+        }
+      },
+      "alertes": {
+        "title": "Alertes et téléphone",
+        "description": "Délais et durées en secondes. Les appels passent par l'add-on SIP de HA.",
+        "data": {
+          "sip_app": "Identifiant de l'add-on SIP",
+          "sip_domaine": "Domaine SIP",
+          "sip_compte": "Numéro de compte SIP",
+          "sip_webhook": "Webhook des appels entrants",
+          "sip_enregistrement": "Capteur d'enregistrement",
+          "secours": "Service de notification de secours",
+          "delai_appel": "Délai avant le premier appel",
+          "delai_suivant": "Délai avant la personne suivante",
+          "sonnerie": "Durée de sonnerie",
+          "duree_appel": "Durée maximale d'un appel",
+          "duree_entrant": "Durée maximale d'un appel entrant",
+          "informations": "Message d'informations"
+        },
+        "data_description": {
+          "sip_app": "Identifiant de l'add-on SIP, par exemple c7744bff_ha-sip-ng.",
+          "sip_domaine": "Domaine du fournisseur SIP.",
+          "sip_compte": "Numéro du compte (1 à 9) utilisé pour appeler.",
+          "sip_webhook": "Identifiant du webhook qui reçoit les appels entrants : lettres, chiffres, - et _.",
+          "sip_enregistrement": "Capteur qui indique si le compte SIP est enregistré.",
+          "secours": "Par exemple notify.notification_free. Utilisé quand un appel est impossible.",
+          "delai_appel": "Secondes entre l'alerte et le premier appel ; 0 à 3600.",
+          "delai_suivant": "Secondes avant d'appeler la personne suivante ; 0 à 3600.",
+          "sonnerie": "Secondes de sonnerie ; 10 à 120.",
+          "duree_appel": "Secondes ; 20 à 300.",
+          "duree_entrant": "Secondes ; un appel entrant décroché (menu vocal en lecture seule) est raccroché au bout de cette durée si l'appelant n'a pas raccroché ; 60 à 1800.",
+          "informations": "Modèle facultatif lu à la personne qui décroche."
+        }
+      },
+      "rodage": {
+        "title": "Rodage",
+        "data": {
+          "rodage": "Mode rodage"
+        },
+        "data_description": {
+          "rodage": "Sirène inhibée (un déclenchement, une panique ou un essai sont seulement inscrits au journal) et état déclenché non renvoyé au clavier, pendant que l'ancienne centrale reste en service. Les alertes à distance ne vont qu'au premier rang de la cascade, et chaque message commence par « [Rodage] »."
         }
       }
     },

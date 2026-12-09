@@ -55,7 +55,7 @@ CONF_NOTIFY = "notify"
 CONF_TELEPHONE = "telephone"
 CONF_RANG = "rang"
 CONF_CANAUX = "canaux"
-# Canaux d'alerte d'une personne (« sms » est réservé à la 0.2.1, non proposé).
+# Canaux d'alerte d'une personne (« sms » est réservé à la 0.2.2, non proposé).
 CANAL_NOTIFICATION = "notification"
 CANAL_APPEL = "appel"
 CANAL_SMS = "sms"
