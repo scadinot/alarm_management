@@ -23,7 +23,12 @@ Issues rendues à l'Alerteur : touche 1 → ``sur_touche`` puis ``acquitte`` ;
 ``sans_touche`` ; commande refusée ou app non configurée → ``echec``.
 Raccrochage de sécurité à *sonnerie* + *durée maximale* (le ``timeout`` du
 menu ne se déclenche jamais avec ``repeat_message``) : ``sans_touche`` si
-l'appel a été décroché, ``sans_reponse`` sinon. Aucun rappel n'est fait
+l'appel a été décroché, ``sans_reponse`` sinon. Un raccrochage (sécurité,
+annulation) ne libère la ligne qu'une fois le ``hangup`` accepté ou la fin
+de l'appel reçue ; refusé, il est retenté (3 essais à 15 s) ; après le
+dernier refus, la ligne est libérée, le journal dit « raccrochage
+impossible » et l'appel reste dans l'instantané (``restes``), raccroché au
+démarrage suivant. Aucun rappel n'est fait
 pendant ``appeler`` ou ``annuler`` (l'Alerteur est alors en plein lot
 d'effets). Le journal ne cite jamais un numéro en clair.
 
@@ -54,6 +59,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -92,6 +98,11 @@ DELAI_DOUBLON = 60
 DELAI_RACCROCHAGE_ARRET = 10
 # Commandes qui ouvrent un appel : plus envoyées après l'arrêt.
 COMMANDES_OUVRANTES = ("dial", "answer")
+# Raccrochage refusé par l'app : essais au plus, et délai entre deux essais.
+ESSAIS_RACCROCHAGE = 3
+DELAI_NOUVEL_ESSAI = 15
+# Appels restés ouverts (raccrochage impossible) gardés pour le démarrage suivant.
+RESTES_MAX = 10
 # Numéro distant d'un événement (webhook global), par ordre de préférence ;
 # comparé au numéro composé sur ses derniers chiffres (0033…, +33…, 0…).
 CHAMPS_NUMERO = ("parsed_remote_uri", "parsed_caller", "remote_uri")
@@ -151,6 +162,8 @@ class _Appel:
     ordre: int
     webhook: str | None = None
     call_id: Any = None
+    tentative: int | None = None  # rendue avec l'issue (spec : entrée des prévenus)
+    raccrochage: bool = False  # hangup demandé : seule sa fin compte encore
     decroche: bool = False
     acquitte: bool = False
     issue: bool = False  # issue rendue à l'Alerteur
@@ -165,6 +178,7 @@ class _Entrant:
     call_id: Any  # pour la corrélation des événements
     nom: str
     webhook: str
+    raccrochage: bool = False  # hangup de sécurité demandé
 
 
 class TelephoneSip:
@@ -183,7 +197,7 @@ class TelephoneSip:
         duree_max: int,
         duree_entrant: int,
         sur_touche: Callable[[str, str], None],
-        sur_issue: Callable[[str, str, str], None],
+        sur_issue: Callable[[str, str, str, int | None], None],
         journaliser: Callable[[str, str | None], None],
         appelants: Callable[[], Mapping[str, str]],
         texte_etat: Callable[[], str],
@@ -216,6 +230,8 @@ class TelephoneSip:
         self._webhooks: set[str] = set()
         self._termines: deque[Any] = deque(maxlen=MEMOIRE)
         self._orphelin_jusqu_a = 0.0  # voir DELAI_ORPHELIN
+        # Appels dont le raccrochage a échoué : raccrochés au démarrage suivant.
+        self._restes: deque[dict[str, Any]] = deque(maxlen=RESTES_MAX)
         # Les commandes partent une à une, dans l'ordre.
         self._verrou = asyncio.Lock()
         self._demarre = False
@@ -231,6 +247,10 @@ class TelephoneSip:
         try:
             if isinstance(appel_en_cours, Mapping):
                 await self._async_raccrocher_restaure(appel_en_cours)
+                restes = appel_en_cours.get("restes")
+                for reste in restes if isinstance(restes, list) else []:
+                    if isinstance(reste, Mapping):
+                        await self._async_raccrocher_restaure(reste)
         finally:
             # Même si le journal échoue, la file part.
             self._demarre = True
@@ -320,22 +340,36 @@ class TelephoneSip:
         """Appel en cours, raccroché au prochain démarrage : l'appel d'alerte
         (``numero``, ``cle``, ``contact``, forme inchangée depuis la 0.2.0) ou
         l'appel entrant décroché (``entrant`` : son ``internal_id``, ``dialogue`` :
-        son ``call_id``)."""
+        son ``call_id``) ; ``restes`` : les appels dont le raccrochage a échoué,
+        sous la même forme."""
+        instantane: dict[str, Any] = {}
         appel = self._en_cours
         if appel is not None:
-            return {"numero": appel.numero, "cle": appel.cle, "contact": appel.contact}
-        if self._entrant is not None:
-            return {"entrant": self._entrant.internal_id, "dialogue": self._entrant.call_id}
-        return None
+            instantane = {"numero": appel.numero, "cle": appel.cle, "contact": appel.contact}
+        elif self._entrant is not None:
+            instantane = {"entrant": self._entrant.internal_id, "dialogue": self._entrant.call_id}
+        if self._restes:
+            instantane["restes"] = [dict(r) for r in self._restes]
+        return instantane or None
 
     # ------------------------------------------------------------- file
 
     @callback
-    def appeler(self, cle: str, contact: str, numero: str, message: str, priorite: int) -> None:
+    def appeler(
+        self,
+        cle: str,
+        contact: str,
+        numero: str,
+        message: str,
+        priorite: int,
+        tentative: int | None = None,
+    ) -> None:
         if self._arrete:
             return
         self._ordre += 1
-        self._file.append(_Appel(cle, contact, numero, message, priorite, self._ordre))
+        self._file.append(
+            _Appel(cle, contact, numero, message, priorite, self._ordre, tentative=tentative)
+        )
         self._file.sort(key=lambda a: (a.priorite, a.ordre))
         self._suivant()
 
@@ -350,7 +384,13 @@ class TelephoneSip:
 
         self._file = [a for a in self._file if not vise(a)]
         appel = self._en_cours
-        if appel is not None and vise(appel) and not appel.acquitte and not self._arrete:
+        if (
+            appel is not None
+            and vise(appel)
+            and not appel.acquitte
+            and not appel.raccrochage
+            and not self._arrete
+        ):
             self._raccrocher(appel)
             self._journaliser(f"Appel vers {masquer(appel.numero)} raccroché : annulé", cle)
 
@@ -392,15 +432,41 @@ class TelephoneSip:
         self._changement()
 
     def _raccrocher(self, appel: _Appel) -> None:
-        """``hangup`` (envoyé avant toute commande suivante), ligne libérée."""
-        if appel.call_id is None:
-            self._noter_orphelin()
+        """``hangup`` ; la ligne n'est libérée qu'une fois la commande acceptée
+        (ou la fin de l'appel reçue). Ses autres événements ne comptent plus."""
+        appel.raccrochage = True
+        self._annuler_securite()
+        self._essai_raccrochage(appel, 1)
+        self._changement()
+
+    @callback
+    def _essai_raccrochage(self, appel: _Appel, essai: int, _instant: Any = None) -> None:
+        self._securite = None
+        if self._arrete or self._en_cours is not appel:
+            return  # fin reçue entre-temps, ou arrêt (qui raccroche lui-même)
         self._entry.async_create_task(
             self._hass,
-            self._async_commande(self._commande("hangup", appel.numero)),
+            self._async_raccrocher(appel, essai),
             f"{DOMAIN} raccrochage",
             eager_start=False,
         )
+
+    async def _async_raccrocher(self, appel: _Appel, essai: int) -> None:
+        reussi = await self._async_commande(self._commande("hangup", appel.numero))
+        if self._arrete or self._en_cours is not appel:
+            return
+        if not reussi and essai < ESSAIS_RACCROCHAGE:
+            self._securite = async_call_later(
+                self._hass, DELAI_NOUVEL_ESSAI, partial(self._essai_raccrochage, appel, essai + 1)
+            )
+            return
+        if not reussi:
+            self._restes.append({"numero": appel.numero, "cle": appel.cle})
+            self._journaliser(
+                f"Raccrochage impossible de l'appel vers {masquer(appel.numero)}", appel.cle
+            )
+        if appel.call_id is None:
+            self._noter_orphelin()
         self._liberer(appel)
 
     def _issue(self, appel: _Appel, issue: str) -> None:
@@ -408,7 +474,7 @@ class TelephoneSip:
         if appel.issue:
             return
         appel.issue = True
-        self._sur_issue(appel.cle, appel.contact, issue)
+        self._sur_issue(appel.cle, appel.contact, issue, appel.tentative)
 
     # ------------------------------------------------------------ commandes
 
@@ -531,17 +597,47 @@ class TelephoneSip:
     def _raccrochage_securite_entrant(self, _instant: datetime) -> None:
         self._securite_entrant = None
         entrant = self._entrant
-        if entrant is None or self._arrete:
+        if entrant is None or self._arrete or entrant.raccrochage:
             return
-        # Le hangup part avant l'appel d'alerte qui attendait la ligne.
+        entrant.raccrochage = True
+        self._journaliser(f"Raccrochage de sécurité de l'appel entrant de {entrant.nom}", None)
+        self._essai_raccrochage_entrant(entrant, 1)
+
+    @callback
+    def _essai_raccrochage_entrant(
+        self, entrant: _Entrant, essai: int, _instant: Any = None
+    ) -> None:
+        self._securite_entrant = None
+        if self._arrete or self._entrant is not entrant:
+            return
+        # La ligne reste prise jusqu'au hangup accepté : il part avant l'appel
+        # d'alerte qui l'attendait.
         self._entry.async_create_task(
             self._hass,
-            self._async_commande(self._commande_entrante("hangup", entrant.internal_id)),
+            self._async_raccrocher_entrant(entrant, essai),
             f"{DOMAIN} raccrochage",
             eager_start=False,
         )
+
+    async def _async_raccrocher_entrant(self, entrant: _Entrant, essai: int) -> None:
+        reussi = await self._async_commande(
+            self._commande_entrante("hangup", entrant.internal_id)
+        )
+        if self._arrete or self._entrant is not entrant:
+            return
+        if not reussi and essai < ESSAIS_RACCROCHAGE:
+            self._securite_entrant = async_call_later(
+                self._hass,
+                DELAI_NOUVEL_ESSAI,
+                partial(self._essai_raccrochage_entrant, entrant, essai + 1),
+            )
+            return
+        if not reussi:
+            self._restes.append({"entrant": entrant.internal_id, "dialogue": entrant.call_id})
+            self._journaliser(
+                f"Raccrochage impossible de l'appel entrant de {entrant.nom}", None
+            )
         self._liberer_entrant(entrant)
-        self._journaliser(f"Raccrochage de sécurité de l'appel entrant de {entrant.nom}", None)
 
     def _annuler_securite_entrant(self) -> None:
         if self._securite_entrant is not None:
@@ -723,6 +819,12 @@ class TelephoneSip:
         if cle_evenement in appel.vus:
             return
         appel.vus.add(cle_evenement)
+        if appel.raccrochage:
+            # Raccrochage demandé (issue déjà rendue, ou appel annulé) : seule
+            # la fin de l'appel compte, elle libère la ligne.
+            if nom in ("ring_timeout", "call_disconnected"):
+                self._liberer(appel)
+            return
         match nom:
             case "call_established":
                 appel.decroche = True

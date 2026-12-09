@@ -591,6 +591,40 @@ def test_appels_en_attente_du_rang_en_cours():
     assert al2.appels_en_attente() == []
 
 
+def test_appels_qui_se_chevauchent_issue_sur_la_bonne_tentative():
+    """Une seule personne, appel immédiat, tour suivant à 60 s : le second appel
+    est demandé avant la fin du premier. L'issue du premier revient sur sa
+    tentative, et le second reste à redemander après un redémarrage."""
+    al = Alertes(ReglagesAlertes(delai_appel=0, delai_suivant=60), [A], lambda t: "03:12")
+    effets = al.ouvrir(Categorie.INTRUSION, "x", 0.0) + al.tic(0.0)
+    (premier,) = [e for e in effets if isinstance(e, Appeler)]
+    (second,) = [e for e in al.tic(60.0) if isinstance(e, Appeler)]
+    assert premier.tentative is not None and second.tentative is not None
+    assert premier.tentative != second.tentative
+
+    al.issue_appel(premier.cle, "a", "sans_reponse", 90.0, premier.tentative)
+    appels = [p for p in al.ouvertes()[0]["prevenus"] if p["canal"] == "appel"]
+    assert [p["issue"] for p in appels] == ["sans_reponse", None]
+    assert al.appels_en_attente() == [second]
+
+    al.issue_appel(second.cle, "a", "sans_touche", 150.0, second.tentative)
+    appels = [p for p in al.ouvertes()[0]["prevenus"] if p["canal"] == "appel"]
+    assert [p["issue"] for p in appels] == ["sans_reponse", "sans_touche"]
+    assert al.appels_en_attente() == []
+
+
+def test_issue_sans_tentative_connue_sur_le_dernier_appel_sans_issue():
+    """Entrée d'avant la tentative (ou tentative inconnue) : repli sur le dernier
+    appel sans issue."""
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    cle = al.ouvertes()[0]["cle"]
+    al.tic(120.0)
+    al.issue_appel(cle, "a", "sans_reponse", 150.0, 999)
+    appels = [p for p in al.ouvertes()[0]["prevenus"] if p["canal"] == "appel"]
+    assert [p["issue"] for p in appels] == ["sans_reponse"]
+
+
 def test_appels_en_attente_hors_rang_et_hors_tour():
     al = fabrique(contacts=[A, B])
     al.ouvrir(Categorie.INTRUSION, "x", 0.0)

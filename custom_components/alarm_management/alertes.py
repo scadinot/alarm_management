@@ -183,6 +183,9 @@ class Appeler:
     contact: str
     message: str
     priorite: int
+    # Rang de son entrée dans les prévenus de l'alerte : l'issue revient sur
+    # cette tentative, même si un autre appel vers la même personne a suivi.
+    tentative: int | None = None
 
 
 @dataclass(frozen=True)
@@ -521,11 +524,13 @@ class Alertes:
         )
 
     def _appel(self, alerte: _Alerte, c: Contact, maintenant: float) -> Appeler:
-        """Appel vocal (noté parmi les prévenus)."""
+        """Appel vocal (noté parmi les prévenus, avec son numéro de tentative)."""
+        tentative = len(alerte.prevenus)
         self._noter(alerte, c, "appel", maintenant)
-        return self._effet_appel(alerte, c)
+        alerte.prevenus[-1]["tentative"] = tentative
+        return self._effet_appel(alerte, c, tentative)
 
-    def _effet_appel(self, alerte: _Alerte, c: Contact) -> Appeler:
+    def _effet_appel(self, alerte: _Alerte, c: Contact, tentative: int | None) -> Appeler:
         """Appel vocal : le message, puis la consigne d'acquittement."""
         priorite = (
             PRIORITE.index(alerte.categorie)
@@ -537,6 +542,7 @@ class Alertes:
             contact=c.ident,
             message=_phrase(self._texte(alerte.message)) + SUFFIXE_VOIX,
             priorite=priorite,
+            tentative=tentative,
         )
 
     @staticmethod
@@ -711,11 +717,18 @@ class Alertes:
     # ---------------------------------------------------------------- appels
 
     def issue_appel(
-        self, cle: str, contact: str, issue: str, maintenant: float
+        self,
+        cle: str,
+        contact: str,
+        issue: str,
+        maintenant: float,
+        tentative: int | None = None,
     ) -> list[EffetAlerte]:
         """Issue d'un appel, notée dans l'alerte et au journal ; ``"acquitte"``
         ne ferme rien (la touche passe par ``acquitter``). ``[]`` si l'alerte
-        est close ou inconnue."""
+        est close ou inconnue. ``tentative`` désigne l'appel (son entrée des
+        prévenus) : deux appels vers la même personne peuvent se chevaucher
+        (un tour suivant demandé avant la fin du précédent)."""
         alerte = self._alertes.get(cle)
         if alerte is None:
             return []
@@ -724,8 +737,10 @@ class Alertes:
             for p in alerte.prevenus
             if p.get("contact") == contact and p.get("canal") == "appel"
         ]
-        # Le dernier appel sans issue, à défaut le dernier appel.
-        cibles = [p for p in appels if p.get("issue") is None] or appels
+        cibles = [p for p in appels if tentative is not None and p.get("tentative") == tentative]
+        if not cibles:
+            # Tentative inconnue : le dernier appel sans issue, à défaut le dernier.
+            cibles = [p for p in appels if p.get("issue") is None] or appels
         if cibles:
             cibles[-1]["issue"] = issue
         nom = next((c.nom for c in self.contacts if c.ident == contact), None)
@@ -763,7 +778,12 @@ class Alertes:
                     continue
                 if notification is not None and _avant(appel, notification):
                     continue
-                effets.append(self._effet_appel(alerte, c))
+                tentative = appel.get("tentative")
+                effets.append(
+                    self._effet_appel(
+                        alerte, c, tentative if isinstance(tentative, int) else None
+                    )
+                )
         return effets
 
     # --------------------------------------------------------------- lecture

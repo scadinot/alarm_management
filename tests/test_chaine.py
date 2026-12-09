@@ -223,12 +223,26 @@ async def test_app_arretee_alerte(hass, freezer):
     entree, services, lecture = await installer_chaine(
         hass, freezer, app=False, sip_app=SLUG
     )
-    # Sans capteur d'enregistrement : l'app seule fait foi.
+    # Sans capteur d'enregistrement, l'app arrêtée reste un défaut franc.
     assert hass.states.get(entite(hass, entree)).state == "off"
     with patch(LECTURE, lecture):
         for _ in range(6):
             await avancer(hass, freezer, 60)
     assert [a.data["message"] for a in services["secours"]] == [MSG_APP]
+
+
+async def test_sans_capteur_enregistrement_illisible(hass, freezer):
+    """App démarrée mais aucun capteur d'enregistrement choisi : rien ne prouve
+    que la ligne est enregistrée ; entité indisponible, alerte après 15 min."""
+    entree, services, lecture = await installer_chaine(hass, freezer, sip_app=SLUG)
+    assert hass.states.get(entite(hass, entree)).state == "unavailable"
+    assert entree.runtime_data.etat_public()["chaine"] == {"operationnelle": None}
+    with patch(LECTURE, lecture):
+        await minutes(hass, freezer, 840)
+        assert services["secours"] == []
+        await minutes(hass, freezer, 120)
+    assert [a.data["message"] for a in services["secours"]] == [MSG_ILLISIBLE]
+    assert hass.states.get(entite(hass, entree)).state == "unavailable"
 
 
 async def test_sans_app_entite_indisponible_et_aucune_alerte(hass, freezer):

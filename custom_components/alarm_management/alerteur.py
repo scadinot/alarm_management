@@ -461,7 +461,9 @@ class Alerteur:
         return lance
 
     @callback
-    def issue_appel(self, cle: str, contact: str, issue: str) -> None:
+    def issue_appel(
+        self, cle: str, contact: str, issue: str, tentative: int | None = None
+    ) -> None:
         """Issue d'un appel ; un échec (app arrêtée, commande refusée) est
         inscrit et ouvre une alerte *chaîne* (jamais pour une contrainte)."""
         if issue == "echec" and not self._arrete:
@@ -480,7 +482,7 @@ class Alerteur:
                 REPETITION_TELEPHONE,
                 masque,
             )
-        self._executer(lambda t: self._alertes.issue_appel(cle, contact, issue, t))
+        self._executer(lambda t: self._alertes.issue_appel(cle, contact, issue, t, tentative))
 
     def _nom(self, contact: str) -> str:
         personne = self._personnes.get(contact)
@@ -720,7 +722,14 @@ class Alerteur:
             )
             return
         if numero:
-            self.telephone.appeler(effet.cle, effet.contact, numero, effet.message, effet.priorite)
+            self.telephone.appeler(
+                effet.cle,
+                effet.contact,
+                numero,
+                effet.message,
+                effet.priorite,
+                tentative=effet.tentative,
+            )
             return
         self._centrale._journaliser(
             J_APPEL,

@@ -170,9 +170,10 @@ class SurveillanceChaine:
         if self._arretee:
             return
         if self._capteur is None:
-            # Pas de capteur d'enregistrement configuré : la chaîne est jugée sur
-            # l'app seule, l'enregistrement est tenu pour lisible et correct.
-            enregistrement: str | None = ENREGISTRE
+            # Pas de capteur d'enregistrement configuré : rien ne prouve que la
+            # ligne est enregistrée, l'enregistrement est illisible (jamais
+            # « opérationnelle » sans preuve, spec § 7).
+            enregistrement: str | None = None
         else:
             etat = self._hass.states.get(self._capteur)
             valeur = None if etat is None else etat.state

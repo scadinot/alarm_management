@@ -54,12 +54,14 @@ class Rappels:
     def __init__(self) -> None:
         self.ordre: list[tuple] = []
         self.journal: list[tuple[str, str]] = []
+        self.tentatives: list[int | None] = []
 
     def touche(self, cle: str, contact_: str) -> None:
         self.ordre.append(("touche", cle, contact_))
 
-    def issue(self, cle: str, contact_: str, issue: str) -> None:
+    def issue(self, cle: str, contact_: str, issue: str, tentative: int | None = None) -> None:
         self.ordre.append(("issue", cle, contact_, issue))
+        self.tentatives.append(tentative)
 
     def journaliser(self, message: str, cle: str | None) -> None:
         self.journal.append((message, cle))
@@ -916,6 +918,122 @@ async def test_service_en_erreur_echec(hass, rappels):
     # Ligne libérée, appel suivant.
     assert commandes(recus) == [("dial", sip(NUMERO_A)), ("dial", sip(NUMERO_B))]
     assert telephone.instantane()["contact"] == "b"
+
+
+# --- Raccrochage refusé par l'app --------------------------------------------------
+
+
+def stdin_refusant(hass, refus: int) -> list[ServiceCall]:
+    """``addon_stdin`` qui refuse les ``refus`` premiers ``hangup``."""
+    recus: list[ServiceCall] = []
+    restant = [refus]
+
+    async def addon_stdin(appel: ServiceCall) -> None:
+        recus.append(appel)
+        if appel.data["input"]["command"] == "hangup" and restant[0] > 0:
+            restant[0] -= 1
+            raise HomeAssistantError("app injoignable")
+
+    hass.services.async_register("hassio", "addon_stdin", addon_stdin)
+    return recus
+
+
+async def test_tentative_rendue_avec_l_issue(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2, tentative=5)
+    await hass.async_block_till_done()
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("ring_timeout"))
+    assert rappels.issues == [("k1", "a", "sans_reponse")]
+    assert rappels.tentatives == [5]
+
+
+async def test_raccrochage_refuse_puis_accepte_ligne_gardee(hass, freezer, rappels):
+    """Annulation dont le hangup est refusé : la ligne reste prise (pas de dial
+    suivant), le hangup est retenté 15 s plus tard ; accepté, l'appel suivant part."""
+    assert await async_setup_component(hass, "webhook", {})
+    recus = stdin_refusant(hass, 1)
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k2", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    telephone.annuler("k1", "a")
+    await hass.async_block_till_done()
+    assert commandes(recus) == [("dial", sip(NUMERO_A)), ("hangup", sip(NUMERO_A))]
+    assert telephone.instantane()["contact"] == "a"
+    await avancer(hass, freezer, 15)
+    assert commandes(recus)[2:] == [("hangup", sip(NUMERO_A)), ("dial", sip(NUMERO_B))]
+    assert telephone.instantane() == {"numero": NUMERO_B, "cle": "k2", "contact": "b"}
+    assert rappels.issues == []
+
+
+async def test_raccrochage_impossible_garde_l_appel_pour_le_redemarrage(
+    hass, freezer, rappels
+):
+    """Trois refus : la ligne est libérée (la cascade continue), le journal dit
+    « raccrochage impossible », et l'appel reste dans l'instantané pour être
+    raccroché au démarrage suivant."""
+    assert await async_setup_component(hass, "webhook", {})
+    recus = stdin_refusant(hass, 3)
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await avancer(hass, freezer, 90)  # raccrochage de sécurité
+    assert rappels.issues == [("k1", "a", "sans_reponse")]
+    await avancer(hass, freezer, 15)
+    assert telephone.occupe is True
+    await avancer(hass, freezer, 15)
+    assert [c for c in commandes(recus) if c[0] == "hangup"] == [("hangup", sip(NUMERO_A))] * 3
+    assert telephone.occupe is False
+    assert rappels.journal[-1] == ("Raccrochage impossible de l'appel vers •••••••••••01", "k1")
+    instantane = telephone.instantane()
+    assert instantane == {"restes": [{"numero": NUMERO_A, "cle": "k1"}]}
+    await telephone.async_arreter()
+
+    autres = Rappels()
+    second = nouveau(hass, autres)
+    await second.async_demarrer(instantane)
+    await hass.async_block_till_done()
+    assert commandes(recus)[-1] == ("hangup", sip(NUMERO_A))
+    assert autres.journal == [
+        ("Appel interrompu par le redémarrage, raccroché (•••••••••••01)", "k1")
+    ]
+    assert second.instantane() is None
+
+
+async def test_raccrochage_en_attente_fin_d_appel_libere_sans_issue(
+    hass, freezer, rappels, client
+):
+    """Pendant un raccrochage refusé, la fin de l'appel libère la ligne ; une
+    touche 1 n'acquitte pas l'alerte annulée et aucune issue n'est rendue."""
+    assert await async_setup_component(hass, "webhook", {})
+    recus = stdin_refusant(hass, 3)
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    ident = webhook_appel(recus[0])
+    telephone.annuler("k1", "a")
+    await hass.async_block_till_done()
+    await poster(hass, client, ident, evenement("dtmf_digit", digit="1"))
+    assert telephone.occupe is True
+    await poster(hass, client, ident, evenement("call_disconnected"))
+    assert telephone.occupe is False and rappels.ordre == []
+    await avancer(hass, freezer, 60)
+    assert [c for c in commandes(recus) if c[0] == "hangup"] == [("hangup", sip(NUMERO_A))]
+    assert telephone.instantane() is None
+
+
+async def test_entrant_raccrochage_de_securite_impossible(hass, freezer, rappels, client):
+    assert await async_setup_component(hass, "webhook", {})
+    recus = stdin_refusant(hass, 3)
+    telephone = await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))
+    await avancer(hass, freezer, 300)
+    assert telephone.instantane() == {"entrant": 12, "dialogue": "entrant-12"}
+    await avancer(hass, freezer, 15)
+    await avancer(hass, freezer, 15)
+    assert commandes(recus) == [("answer", 12)] + [("hangup", 12)] * 3
+    assert telephone.instantane() == {"restes": [{"entrant": 12, "dialogue": "entrant-12"}]}
+    assert rappels.journal[-1] == ("Raccrochage impossible de l'appel entrant de A", None)
 
 
 # --- Appels entrants (menu en lecture seule) ------------------------------------
