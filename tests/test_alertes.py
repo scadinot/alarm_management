@@ -662,3 +662,24 @@ def test_appels_en_attente_ni_auteur_ni_alerte_close():
     cle = al.ouvertes(publiques=False)[0]["cle"]
     al.acquitter(cle, 130.0, par="Bruno", contact="b", moyen=Moyen.BOUTON)
     assert al.appels_en_attente() == []
+
+
+def test_acquittement_accorde_au_libelle():
+    """« Essai acquitté », « Incendie acquitté » : le
+    participe s'accorde au libellé ; la fin d'alerte dit « Alerte … acquittée »."""
+    attendus = {
+        Categorie.INCENDIE: "Incendie acquitté par Bruno (bouton) à 03:12",
+        Categorie.INTRUSION: "Intrusion acquittée par Bruno (bouton) à 03:12",
+        Categorie.FUITE: "Fuite d'eau acquittée par Bruno (bouton) à 03:12",
+    }
+    for categorie, ligne in attendus.items():
+        al = fabrique()
+        al.ouvrir(categorie, "x", 0.0)
+        cle = al.ouvertes()[0]["cle"]
+        effets = al.acquitter(cle, 400.0, par="Bruno", contact="a", moyen=Moyen.BOUTON)
+        assert Inscrire(cle, ligne, False) in effets, categorie
+    al = fabrique()
+    # L'essai n'est pas une alerte publique : sa clé vient de son inscription.
+    (cle,) = {e.cle for e in al.essai(0.0) if isinstance(e, Inscrire)}
+    effets = al.acquitter(cle, 400.0, par="Bruno", contact="a", moyen=Moyen.TOUCHE)
+    assert Inscrire(cle, "Essai acquitté par Bruno (touche 1) à 03:12", False) in effets
