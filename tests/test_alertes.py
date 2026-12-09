@@ -7,6 +7,7 @@ from custom_components.alarm_management.alertes import (
     Alertes,
     AnnulerAppels,
     Appeler,
+    Avertir,
     Categorie,
     Contact,
     Inscrire,
@@ -178,10 +179,12 @@ def test_contrainte_fusionne_et_reste_invisible():
     effets = al.contrainte(30.0, contact="a", par="Anne", texte="Alerte silencieuse : code sous contrainte saisi par Anne à 03:12")
     assert [e.nom for e in effets if isinstance(e, Publier)] == ["alert_acknowledged", "alert_closed"]  # l'intrusion, vue de l'extérieur
     assert not [e for e in effets if isinstance(e, Secours)]
-    assert all(e.contact != "a" for e in effets if isinstance(e, (Notifier, Appeler)))
-    assert not [e for e in effets if isinstance(e, Notifier) and not e.critique]  # pas de fin d'alerte
-    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["b"]
-    assert "Intrusion : Baie" in next(e.message for e in effets if isinstance(e, Notifier))
+    assert all(e.contact != "a" for e in effets if isinstance(e, Appeler))
+    assert all(e.contact != "a" for e in effets if isinstance(e, Notifier) and e.critique)
+    # Fin d'alerte de l'intrusion à son auteur seulement (ruling 12), pas à b.
+    assert [e.contact for e in effets if isinstance(e, Notifier) and not e.critique] == ["a"]
+    assert [e.contact for e in effets if isinstance(e, Notifier) and e.critique] == ["b"]
+    assert "Intrusion : Baie" in next(e.message for e in effets if isinstance(e, Notifier) and e.critique)
     assert al.ouvertes() == [] and [o["categorie"] for o in al.ouvertes(publiques=False)] == ["contrainte"]
     assert all(e.masque for e in effets if isinstance(e, Inscrire) and e.cle == al.ouvertes(publiques=False)[0]["cle"])
 
@@ -334,8 +337,10 @@ def test_contrainte_message_cite_les_alertes_fondues():
     al.ouvrir(Categorie.INTRUSION, "Intrusion : Baie", 0.0)
     al.ouvrir(Categorie.INCENDIE, "Incendie : Cuisine", 1.0)
     effets = al.contrainte(30.0, contact="a", par="Anne", texte="Alerte silencieuse")
-    (notif,) = [e for e in effets if isinstance(e, Notifier)]
+    (notif,) = [e for e in effets if isinstance(e, Notifier) and e.critique]
     assert notif.message == "Alerte silencieuse, après Intrusion : Baie, après Incendie : Cuisine"
+    # Fins d'alerte (ruling 12) : à l'auteur seulement, une par alerte fondue.
+    assert [e.contact for e in effets if isinstance(e, Notifier) and not e.critique] == ["a", "a"]
     assert [e.nom for e in effets if isinstance(e, Publier)] == ["alert_acknowledged", "alert_closed"] * 2
     acquittees = [e.donnees for e in effets if isinstance(e, Publier) and e.nom == "alert_acknowledged"]
     assert {(d["par"], d["moyen"]) for d in acquittees} == {("Anne", "arret")}
@@ -501,3 +506,109 @@ def test_restauration_auteurs_et_ancienne_forme():
     illisible["alertes"][0]["auteurs"] = "a"
     al4 = Alertes.restaurer(illisible, ReglagesAlertes(), [A, B, C], lambda t: "03:12")
     assert len(al4.ouvertes(publiques=False)) == 1
+
+
+# ------------------------------------------- relecture finale (vague de correctifs)
+
+
+def test_contrainte_fin_d_alerte_aux_auteurs_seulement():
+    """Ruling 12 : à l'arrêt sous contrainte, la fin d'alerte de chaque alerte
+    fondue va à ses auteurs déjà notifiés (même clé, donc même tag), jamais
+    aux autres ni au secours."""
+    al = fabrique(contacts=[A, B, C])
+    al.ouvrir(Categorie.INTRUSION, "Intrusion : Baie", 0.0)  # a notifié
+    al.tic(180.0)  # b notifié (rang 2)
+    cle = al.ouvertes()[0]["cle"]
+    for moyen in (Moyen.ARRET, Moyen.CODE):
+        al2 = Alertes.restaurer(
+            json.loads(json.dumps(al.instantane())), ReglagesAlertes(), [A, B, C], lambda t: "03:12"
+        )
+        effets = al2.contrainte(200.0, contact="a", par="Anne", texte="t", moyen=moyen)
+        fins = [e for e in effets if isinstance(e, Notifier) and not e.critique]
+        assert fins == [
+            Notifier(cle, "a", "Intrusion", "Alerte Intrusion acquittée par Anne à 03:12", False, False)
+        ]
+        assert not [e for e in effets if isinstance(e, Secours)]
+
+
+def test_contrainte_fin_d_alerte_aux_auteurs_precedents():
+    """Une alerte publique ouverte pendant une contrainte prévient son auteur
+    (ruling 5) ; fondue à la contrainte suivante, sa fin lui revient aussi."""
+    al = fabrique(contacts=[A, B, C])
+    al.contrainte(0.0, contact="b", par="Bruno", texte="t")
+    al.ouvrir(Categorie.FUITE, "Fuite d'eau : Cave", 10.0)  # a notifié
+    al.tic(190.0)  # b notifié (rang 2)
+    cle = al.ouvertes()[0]["cle"]
+    effets = al.contrainte(200.0, contact="a", par="Anne", texte="t2")
+    fins = [(e.cle, e.contact) for e in effets if isinstance(e, Notifier) and not e.critique]
+    assert sorted(fins) == [(cle, "a"), (cle, "b")]
+
+
+def test_contrainte_auteur_non_notifie_pas_de_fin():
+    al = fabrique(contacts=[A, B, C])
+    al.ouvrir(Categorie.INTRUSION, "Intrusion : Baie", 0.0)  # a seul notifié
+    effets = al.contrainte(10.0, contact="b", par="Bruno", texte="t")
+    assert not [e for e in effets if isinstance(e, Notifier) and not e.critique]
+
+
+def test_cascade_sans_destinataire_inscrite_et_signalee():
+    """Ruling 14 : personne au rang ≥ 1 joignable : inscrit et signalé."""
+    for contacts in ([], [V], [Contact("x", "Xavier", 1, False, False)]):
+        al = fabrique(contacts=contacts)
+        effets = al.ouvrir(Categorie.INTRUSION, "Intrusion : Baie", 0.0)
+        cle = al.ouvertes()[0]["cle"]
+        assert Inscrire(cle, "Aucune personne dans la cascade", False) in effets
+        assert Avertir(cle, "Intrusion : Baie") in effets
+
+
+def test_cascade_avec_destinataire_pas_de_signalement():
+    effets = fabrique().ouvrir(Categorie.INTRUSION, "x", 0.0)
+    assert not [e for e in effets if isinstance(e, Avertir)]
+    assert not [e for e in effets if isinstance(e, Inscrire) and "Aucune personne" in e.message]
+
+
+def test_contrainte_sans_destinataire_masquee_sans_signalement():
+    al = fabrique(contacts=[A])
+    effets = al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    cle = al.ouvertes(publiques=False)[0]["cle"]
+    assert Inscrire(cle, "Aucune personne dans la cascade", True) in effets
+    assert not [e for e in effets if isinstance(e, (Avertir, Publier, Secours, Notifier))]
+
+
+def test_appels_en_attente_du_rang_en_cours():
+    """Spec § 11 : les appels demandés sans issue du rang en cours sont
+    redemandés après un redémarrage, sans nouvelle entrée de prévenus."""
+    al = fabrique(contacts=[A, B])
+    al.ouvrir(Categorie.INTRUSION, "Intrusion : Baie", 0.0)
+    (appel,) = [e for e in al.tic(120.0) if isinstance(e, Appeler)]
+    al2 = Alertes.restaurer(
+        json.loads(json.dumps(al.instantane())), ReglagesAlertes(), [A, B], lambda t: "03:12"
+    )
+    assert al2.appels_en_attente() == [appel]
+    assert len(al2.ouvertes()[0]["prevenus"]) == 2
+    # Avec une issue, rien à redemander.
+    al2.issue_appel(appel.cle, "a", "sans_reponse", 130.0)
+    assert al2.appels_en_attente() == []
+
+
+def test_appels_en_attente_hors_rang_et_hors_tour():
+    al = fabrique(contacts=[A, B])
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    al.tic(120.0)  # appel de a, sans issue
+    al.tic(180.0)  # rang 2 : b notifié
+    assert al.appels_en_attente() == []  # a n'est plus du rang en cours
+    al.tic(300.0)  # b appelé
+    al.tic(360.0)  # second tour : a de nouveau notifié, pas encore rappelé
+    assert al.appels_en_attente() == []
+    effets = al.tic(480.0)  # appel de a du second tour
+    assert al.appels_en_attente() == [e for e in effets if isinstance(e, Appeler)]
+
+
+def test_appels_en_attente_ni_auteur_ni_alerte_close():
+    al = fabrique(contacts=[A, B])
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    al.tic(120.0)  # appel de b (rang 2, premier rang hors auteur)
+    assert [e.contact for e in al.appels_en_attente()] == ["b"]
+    cle = al.ouvertes(publiques=False)[0]["cle"]
+    al.acquitter(cle, 130.0, par="Bruno", contact="b", moyen=Moyen.BOUTON)
+    assert al.appels_en_attente() == []

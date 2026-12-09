@@ -25,6 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.components import persistent_notification
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import TemplateError
 from homeassistant.helpers.event import async_track_point_in_utc_time
@@ -37,6 +38,7 @@ from .alertes import (
     Alertes,
     AnnulerAppels,
     Appeler,
+    Avertir,
     Categorie,
     Contact,
     EffetAlerte,
@@ -100,6 +102,13 @@ ETATS_LISIBLES = {
 ETATS_AVEC_MODE = (Etat.MISE_EN_MARCHE, Etat.ABSENT, Etat.NUIT, Etat.VACANCES)
 INFORMATIONS_ABSENTES = "Aucune information configurée."
 INFORMATIONS_EN_ERREUR = "Informations indisponibles."
+# Cascade sans destinataire : notification persistante (une par entrée).
+TITRE_SANS_DESTINATAIRE = "Alarme : aucune personne dans la cascade"
+MESSAGE_SANS_DESTINATAIRE = (
+    "{message}\n\nAucune personne de la cascade (rang 1 ou plus) n'a de "
+    "notification ni d'appel : cette alerte n'a été envoyée à personne. "
+    "Réglez le rang et les canaux des personnes."
+)
 
 
 def tag(cle: str) -> str:
@@ -576,6 +585,15 @@ class Alerteur:
                     case AnnulerAppels():
                         if self.telephone is not None:
                             self.telephone.annuler(effet.cle, effet.contact)
+                    case Avertir():
+                        persistent_notification.async_create(
+                            self._hass,
+                            MESSAGE_SANS_DESTINATAIRE.format(message=effet.message),
+                            title=TITRE_SANS_DESTINATAIRE,
+                            notification_id=(
+                                f"{DOMAIN}_{self._centrale._entry.entry_id}_sans_destinataire"
+                            ),
+                        )
             except Exception:  # noqa: BLE001 - un effet ne bloque pas les autres
                 _LOGGER.error("Effet d'alerte en échec (%s)", type(effet).__name__)
 

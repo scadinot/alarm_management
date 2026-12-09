@@ -452,9 +452,14 @@ async def test_contrainte_invisible_bus_et_etat_public(hass, freezer, caplog):
     assert normal[0] is True and normal[2]["etat"] == "disarmed"
     assert contrainte == []
 
-    # Journal : une seule entrée masquée, avec sa clé d'alerte, invisible à lire().
+    # Journal : l'alerte silencieuse (et, sans personne dans la cascade, son
+    # entrée « Aucune personne ») masquées, sous sa clé d'alerte, invisibles à lire().
     masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
-    assert len(masquees) == 1 and masquees[0].alerte
+    assert sorted(e.message.split(" :")[0] for e in masquees) == [
+        "Alerte silencieuse",
+        "Aucune personne dans la cascade",
+    ]
+    assert len({e.alerte for e in masquees}) == 1 and masquees[0].alerte
     assert all(not e.masque for e in centrale.journal.lire())
     assert "duress" not in traces(caplog) and "contrainte" not in traces(caplog).lower()
 
@@ -961,7 +966,7 @@ async def test_contrainte_arrete_meme_sans_droit_d_arret(hass, freezer):
     dernier = centrale.etat_public()["dernier_evenement"]
     assert dernier["type"] == "disarmed" and dernier["message"] == "Arrêt par Invité"
     masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
-    assert len(masquees) == 1 and masquees[0].alerte
+    assert len(masquees) == 2 and len({e.alerte for e in masquees}) == 1 and masquees[0].alerte
     assert all(not e.masque for e in centrale.journal.lire())
 
 

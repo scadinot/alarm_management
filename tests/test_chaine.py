@@ -95,6 +95,40 @@ def test_pas_de_retablie_sans_alerte():
     assert chaine.evaluer(True, "unregistered", 500) == [msg_ligne("unregistered")]
 
 
+def test_oscillation_ligne_illisible_alerte_a_5_min():
+    """unregistered ↔ unavailable toutes les 2 min : le compte n'est pas remis
+    à zéro au changement de genre ; un défaut franc lu fixe le délai à 5 min."""
+    chaine = EtatChaine(debut=0)
+    assert chaine.evaluer(True, "unregistered", 0) == []
+    assert chaine.evaluer(True, None, 120) == []
+    assert chaine.evaluer(True, "unregistered", 240) == []
+    assert chaine.evaluer(True, None, 300) == [MSG_ILLISIBLE]
+    assert chaine.evaluer(True, "unregistered", 360) == []
+    assert chaine.evaluer(True, None, 480) == []
+    assert chaine.evaluer(True, "registered", 600) == [MSG_RETABLIE]
+
+
+def test_illisible_puis_defaut_franc_alerte_a_5_min_du_debut():
+    chaine = EtatChaine(debut=0)
+    assert chaine.evaluer(True, None, 0) == []
+    assert chaine.evaluer(True, None, 200) == []
+    assert chaine.evaluer(True, "failed", 299) == []
+    assert chaine.evaluer(True, "failed", 300) == [msg_ligne("failed")]
+
+
+def test_app_arretee_puis_illisible_une_seule_alerte():
+    """Une alerte par période de défaut, quel qu'en soit le genre, puis
+    « rétablie » une seule fois."""
+    chaine = EtatChaine(debut=0)
+    assert chaine.evaluer(False, "registered", 0) == []
+    assert chaine.evaluer(False, "registered", 300) == [MSG_APP]
+    for t in range(360, 3000, 60):
+        assert chaine.evaluer(None, "registered", t) == []
+    assert chaine.evaluer(True, "failed", 3000) == []
+    assert chaine.evaluer(True, "registered", 3060) == [MSG_RETABLIE]
+    assert chaine.evaluer(True, "registered", 3120) == []
+
+
 # --- Branchement ----------------------------------------------------------------
 
 

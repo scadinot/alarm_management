@@ -31,10 +31,6 @@ PERIODE_LECTURE = 60.0
 ENREGISTRE = "registered"
 ETATS_DEFAUT_LIGNE = ("unregistered", "failed")
 
-GENRE_APP = "app"
-GENRE_LIGNE = "ligne"
-GENRE_ILLISIBLE = "illisible"
-
 MESSAGE_APP = "Chaîne d'alerte : app ha-sip-ng arrêtée"
 MESSAGE_ILLISIBLE = "Chaîne d'alerte : enregistrement SIP illisible"
 MESSAGE_RETABLIE = "Chaîne d'alerte rétablie"
@@ -46,14 +42,21 @@ def _message_ligne(etat: str) -> str:
 
 class EtatChaine:
     """Décide des alertes de la chaîne ; ``debut`` est la fin de la stabilisation
-    de la centrale (rien ne compte avant)."""
+    de la centrale (rien ne compte avant).
+
+    Une *période de défaut* court de la première lecture malsaine jusqu'au
+    retour à la normale, quel que soit le genre lu entre-temps (app arrêtée,
+    ligne non enregistrée, illisible) : un passage d'un genre à l'autre ne
+    remet pas le compte à zéro. L'alerte est due 5 min après le début de la
+    période si un défaut franc (app arrêtée, ligne non enregistrée) a été lu
+    depuis, 15 min sinon ; une seule alerte par période (au message du genre
+    lu à ce moment), puis « Chaîne rétablie » une fois au retour."""
 
     def __init__(self, debut: float = 0.0) -> None:
         self._debut = debut
-        self._genre: str | None = None  # défaut en cours (None : chaîne saine)
-        self._depuis = 0.0
-        self._alerte = False  # alerte envoyée pour le défaut en cours
-        self._signale = False  # une alerte a été envoyée depuis le dernier retour
+        self._depuis: float | None = None  # début de la période (None : saine)
+        self._franc = False  # défaut franc lu depuis ``_depuis``
+        self._alerte = False  # alerte envoyée pour la période en cours
         self._operationnelle: bool | None = None
 
     @property
@@ -67,30 +70,29 @@ class EtatChaine:
     ) -> list[str]:
         """Prend une lecture (``None`` : illisible) ; rend les alertes à ouvrir."""
         if app is False:
-            genre, message, delai = GENRE_APP, MESSAGE_APP, DELAI_DEFAUT
+            message, franc = MESSAGE_APP, True
             self._operationnelle = False
         elif enregistrement in ETATS_DEFAUT_LIGNE:
-            genre, message, delai = GENRE_LIGNE, _message_ligne(enregistrement), DELAI_DEFAUT
+            message, franc = _message_ligne(enregistrement), True
             self._operationnelle = False
         elif app is None or enregistrement != ENREGISTRE:
-            genre, message, delai = GENRE_ILLISIBLE, MESSAGE_ILLISIBLE, DELAI_ILLISIBLE
+            message, franc = MESSAGE_ILLISIBLE, False
             self._operationnelle = None
         else:
             self._operationnelle = True
-            self._genre = None
-            self._alerte = False
-            if self._signale:
-                self._signale = False
+            self._depuis = None
+            self._franc = False
+            if self._alerte:
+                self._alerte = False
                 return [MESSAGE_RETABLIE]
             return []
 
-        if genre != self._genre:
-            self._genre = genre
-            self._alerte = False
+        if self._depuis is None:
             self._depuis = max(maintenant, self._debut)  # le compte part de ``debut``
+        self._franc = self._franc or franc
+        delai = DELAI_DEFAUT if self._franc else DELAI_ILLISIBLE
         if not self._alerte and maintenant - self._depuis >= delai:
             self._alerte = True
-            self._signale = True
             return [message]
         return []
 

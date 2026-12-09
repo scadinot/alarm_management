@@ -24,6 +24,9 @@ Effets
 * ``Inscrire`` : entrée du journal (``masque`` : masquée, pour la contrainte).
 * ``Publier`` : événement sur le bus (``alert_opened``, ``alert_acknowledged``,
   ``alert_closed``).
+* ``Avertir`` : avertissement à l'administrateur (cascade sans aucun
+  destinataire) ; jamais pour une contrainte, qui ne laisse qu'une entrée
+  masquée.
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ SUFFIXE_VOIX = " Appuyez sur 1 pour acquitter."
 TEXTE_ESSAI = "Essai de la chaîne d'alerte."
 TEXTE_CASCADE_TERMINEE = "Cascade terminée sans acquittement"
 TEXTE_ESSAI_SANS_ACQUITTEMENT = "Essai sans acquittement"
+TEXTE_SANS_DESTINATAIRE = "Aucune personne dans la cascade"
 
 
 def _phrase(texte: str) -> str:
@@ -206,7 +210,16 @@ class Publier:
     donnees: dict
 
 
-EffetAlerte = Notifier | Secours | Appeler | AnnulerAppels | Inscrire | Publier
+@dataclass(frozen=True)
+class Avertir:
+    """Effet : avertissement à l'administrateur (notification persistante de
+    HA) ; jamais pour une contrainte."""
+
+    cle: str
+    message: str
+
+
+EffetAlerte = Notifier | Secours | Appeler | AnnulerAppels | Inscrire | Publier | Avertir
 
 
 @dataclass
@@ -274,6 +287,12 @@ def _auteurs(d: Mapping[str, Any]) -> list[str]:
     if isinstance(brut, list):
         return [a for a in brut if isinstance(a, str)]
     return []
+
+
+def _avant(p: Mapping[str, Any], q: Mapping[str, Any]) -> bool:
+    """Vrai si l'entrée de prévenus ``p`` est strictement antérieure à ``q``."""
+    a, b = _instant(p.get("a")), _instant(q.get("a"))
+    return a is not None and b is not None and a < b
 
 
 def _instant(valeur: Any) -> float | None:
@@ -381,10 +400,20 @@ class Alertes:
         return effets
 
     def _lancer_cascade(self, alerte: _Alerte, maintenant: float) -> list[EffetAlerte]:
-        """Cascade complète : tour 1, premier rang, puis le secours."""
+        """Cascade complète : tour 1, premier rang, puis le secours. Sans aucun
+        destinataire (personne au rang ≥ 1 qui ait la notification ou
+        l'appel), c'est inscrit et signalé (contrainte : inscrit, masqué)."""
         alerte.tour = 1
         rangs = self._rangs(alerte)
-        effets = self._lancer_rang(alerte, rangs[0] if rangs else 0, maintenant)
+        effets: list[EffetAlerte] = []
+        if not any(
+            c.notification or c.appel for r in rangs for c in self._membres(alerte, r)
+        ):
+            masque = alerte.categorie is Categorie.CONTRAINTE
+            effets.append(Inscrire(alerte.cle, TEXTE_SANS_DESTINATAIRE, masque))
+            if not masque:
+                effets.append(Avertir(alerte.cle, alerte.message))
+        effets += self._lancer_rang(alerte, rangs[0] if rangs else 0, maintenant)
         if alerte.categorie in _A_SECOURS:
             effets += self._prevenir_secours(alerte)
         return effets
@@ -492,8 +521,12 @@ class Alertes:
         )
 
     def _appel(self, alerte: _Alerte, c: Contact, maintenant: float) -> Appeler:
-        """Appel vocal : le message, puis la consigne d'acquittement."""
+        """Appel vocal (noté parmi les prévenus)."""
         self._noter(alerte, c, "appel", maintenant)
+        return self._effet_appel(alerte, c)
+
+    def _effet_appel(self, alerte: _Alerte, c: Contact) -> Appeler:
+        """Appel vocal : le message, puis la consigne d'acquittement."""
         priorite = (
             PRIORITE.index(alerte.categorie)
             if alerte.categorie in PRIORITE
@@ -558,11 +591,20 @@ class Alertes:
         return effets
 
     def _fermer(
-        self, alerte: _Alerte, maintenant: float, *, par: str, moyen: Moyen, fin: bool
+        self,
+        alerte: _Alerte,
+        maintenant: float,
+        *,
+        par: str,
+        moyen: Moyen,
+        fin: bool,
+        fin_pour: frozenset[str] = frozenset(),
     ) -> list[EffetAlerte]:
         """Ferme une alerte acquittée ; ``fin`` : envoie la fin d'alerte aux
         personnes déjà notifiées, hors les auteurs d'une contrainte (et au
-        secours s'il avait été prévenu)."""
+        secours s'il avait été prévenu). Sans ``fin`` (arrêt sous contrainte),
+        la fin d'alerte ne va qu'aux personnes de ``fin_pour`` déjà notifiées,
+        jamais au secours."""
         del self._alertes[alerte.cle]
         heure = self.format_heure(maintenant)
         libelle = LIBELLES[alerte.categorie]
@@ -581,14 +623,15 @@ class Alertes:
             ),
             Publier(EV_ALERTE_CLOSE, {"cle": alerte.cle, "categorie": cat}),
         ]
-        if not fin:
-            return effets
         texte = self._texte(f"Alerte {libelle} acquittée par {par} à {heure}")
         notifies = {p.get("contact") for p in alerte.prevenus if p.get("canal") == "notification"}
         for c in self.contacts:
-            if c.notification and c.ident in notifies and c.ident not in alerte.auteurs:
+            if not (c.notification and c.ident in notifies):
+                continue
+            # Sans ``fin`` (arrêt sous contrainte), seuls les auteurs la reçoivent.
+            if (c.ident not in alerte.auteurs) if fin else (c.ident in fin_pour):
                 effets.append(Notifier(alerte.cle, c.ident, libelle, texte, False, False))
-        if alerte.secours:
+        if fin and alerte.secours:
             effets.append(Secours(alerte.cle, texte))
         return effets
 
@@ -602,16 +645,31 @@ class Alertes:
         moyen: Moyen = Moyen.ARRET,
     ) -> list[EffetAlerte]:
         """Code sous contrainte saisi par ``contact`` (spec § 5.4) : les alertes
-        ouvertes paraissent acquittées par lui (sans fin d'alerte), par
-        ``moyen`` (l'arrêt, ou le code de l'action d'acquittement : comme le
-        ferait son code normal), et leur cascade continue en silence, fondue
-        dans l'alerte contrainte, dont le message les cite."""
+        ouvertes paraissent acquittées par lui, par ``moyen`` (l'arrêt, ou le
+        code de l'action d'acquittement : comme le ferait son code normal).
+        Leur fin d'alerte (même tag : elle remplace la notification critique)
+        ne va qu'aux auteurs de la contrainte qui les avaient reçues, jamais
+        aux autres ni au secours. Elles sont fondues dans l'alerte contrainte,
+        dont le message les cite : sa cascade (nouvelle, ou relancée si elle
+        était terminée) repart du premier rang hors les auteurs ; celle d'une
+        contrainte qui tourne encore continue sans être relancée."""
+        auteurs = frozenset(
+            {contact}
+            | {
+                a
+                for alerte in self._alertes.values()
+                if alerte.categorie is Categorie.CONTRAINTE
+                for a in alerte.auteurs
+            }
+        )
         effets: list[EffetAlerte] = []
         for o in self.ouvertes():
             alerte = self._alertes[o["cle"]]
             if alerte.categorie in CASCADE:
                 texte += f", après {alerte.message}"
-            effets += self._fermer(alerte, maintenant, par=par, moyen=moyen, fin=False)
+            effets += self._fermer(
+                alerte, maintenant, par=par, moyen=moyen, fin=False, fin_pour=auteurs
+            )
         return effets + self.ouvrir(Categorie.CONTRAINTE, texte, maintenant, auteur=contact)
 
     # ----------------------------------------------------------------- essai
@@ -680,6 +738,33 @@ class Alertes:
                 alerte.categorie is Categorie.CONTRAINTE,
             )
         ]
+
+    def appels_en_attente(self) -> list[Appeler]:
+        """Appels du rang en cours demandés et restés sans issue (en file ou en
+        cours au moment d'un arrêt) : à redemander après un redémarrage (spec
+        § 11), sans nouvelle entrée de prévenus (l'issue viendra sur celle-ci).
+        Pour chaque personne du rang (hors auteurs d'une contrainte), seul son
+        dernier appel compte, et seulement s'il suit sa dernière notification
+        (sinon c'est l'appel d'un tour précédent)."""
+        effets: list[Appeler] = []
+        for alerte in self._alertes.values():
+            for c in self._membres(alerte, alerte.rang):
+                if not c.appel:
+                    continue
+                appel = notification = None
+                for p in alerte.prevenus:
+                    if p.get("contact") != c.ident:
+                        continue
+                    if p.get("canal") == "appel":
+                        appel = p
+                    elif p.get("canal") == "notification":
+                        notification = p
+                if appel is None or appel.get("issue") is not None:
+                    continue
+                if notification is not None and _avant(appel, notification):
+                    continue
+                effets.append(self._effet_appel(alerte, c))
+        return effets
 
     # --------------------------------------------------------------- lecture
 

@@ -245,7 +245,14 @@ async def test_acquitter_par_code_sous_contrainte(hass, freezer):
     assert centrale.machine.etat is Etat.DECLENCHEE
     assert centrale.etat_public()["alertes"] == []
     assert "Alerte silencieuse" in services["mobile_app_b"][-1].data["message"]
-    assert len(services["mobile_app_a"]) == 1 and len(services["secours"]) == 1
+    # Comme le code normal : la fin d'alerte remplace la notification critique
+    # chez A (même tag) ; ruling 12 : ni B ni le secours ne la reçoivent.
+    critique, fin = services["mobile_app_a"]
+    assert fin.data["message"].startswith("Alerte Intrusion acquittée par A")
+    assert fin.data["data"]["tag"] == critique.data["data"]["tag"]
+    assert "push" not in fin.data["data"] and "actions" not in fin.data["data"]
+    assert not [m for m in messages(services["mobile_app_b"]) if "acquittée" in m]
+    assert len(services["secours"]) == 1
 
 
 async def test_acquitter_sous_contrainte_sans_alerte(hass, freezer):
@@ -287,9 +294,17 @@ async def test_contrainte_invisible(hass, freezer):
     (vers_b,) = services["mobile_app_b"]
     assert "Alerte silencieuse" in vers_b.data["message"]
     assert f"après {intrusion}" in vers_b.data["message"]
+    # Ruling 12 : chez A, la fin d'alerte de l'intrusion remplace la critique
+    # (même tag), comme un arrêt normal ; personne d'autre ne la reçoit.
+    fin = services["mobile_app_a"][-1].data
+    assert fin["message"].startswith("Alerte Intrusion acquittée par A")
+    assert fin["data"]["tag"] == services["mobile_app_a"][0].data["data"]["tag"]
+    assert len(services["mobile_app_a"]) == vers_a + 1
+    assert len(services["secours"]) == vers_secours
 
     await avancer(hass, freezer, 400)
-    assert len(services["mobile_app_a"]) == vers_a
+    assert len(services["mobile_app_a"]) == vers_a + 1
+    assert not [m for m in messages(services["mobile_app_b"]) if "acquittée" in m]
     assert len(services["secours"]) == vers_secours
     assert len(services["mobile_app_b"]) == 2  # second tour
     assert centrale.etat_public()["alertes"] == []
@@ -545,3 +560,59 @@ async def test_service_notify_absent(hass, freezer):
     # La cascade continue : B au rang 2.
     await avancer(hass, freezer, 60)
     assert len(services["mobile_app_b"]) == 1
+
+
+# --- Relecture finale : cascade sans destinataire (ruling 14) ----------------------
+
+
+def notifications_persistantes(hass) -> dict:
+    from homeassistant.components import persistent_notification
+
+    return persistent_notification._async_get_or_create_notifications(hass)
+
+
+async def test_cascade_sans_destinataire_notification_persistante(hass, freezer):
+    """Personne au rang ≥ 1 : « Aucune personne dans la cascade » au journal
+    et une notification persistante propre à l'entrée."""
+    hass.states.async_set(BAIE, "off")
+    entree = await installer(
+        hass,
+        capteur("baie", BAIE, "fenetre"),
+        contact("v", "V", rang=0, notify="notify.mobile_app_v"),
+    )
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    await declencher(hass, centrale)
+    cle = centrale.etat_public()["alertes"][0]["cle"]
+    assert [
+        e for e in centrale.journal.lire()
+        if e.message == "Aucune personne dans la cascade" and e.alerte == cle and not e.masque
+    ]
+    notification = notifications_persistantes(hass)[
+        f"{DOMAIN}_{entree.entry_id}_sans_destinataire"
+    ]
+    assert notification["title"] == "Alarme : aucune personne dans la cascade"
+    assert f"Intrusion : Baie à {heure()}" in notification["message"]
+
+
+async def test_contrainte_sans_destinataire_ni_notification_persistante(hass, freezer):
+    """A seule dans la cascade, code sous contrainte : entrée masquée seulement."""
+    hass.states.async_set(BAIE, "off")
+    entree = await installer(
+        hass,
+        capteur("baie", BAIE, "fenetre"),
+        contact(
+            "a", "A", rang=1, notify="notify.mobile_app_a",
+            code=EMPREINTE_A, contrainte=EMPREINTE_CONTRAINTE_A,
+        ),
+    )
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    async_mock_service(hass, "notify", "mobile_app_a")
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    assert await centrale.async_desarmer(code=CONTRAINTE_A, source="panneau")
+    await hass.async_block_till_done()
+    assert not [n for n in notifications_persistantes(hass) if "sans_destinataire" in n]
+    masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
+    assert "Aucune personne dans la cascade" in [e.message for e in masquees]
+    assert not [e for e in centrale.journal.lire() if "Aucune personne" in e.message]
