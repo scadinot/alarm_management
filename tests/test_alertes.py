@@ -1,13 +1,16 @@
-"""Moteur d'alertes pur : modèle, ouverture, instantané (lot 2, § 5.1 à 5.3)."""
+"""Moteur d'alertes pur : modèle, ouverture, cascade, acquittement (lot 2, § 5.1 à 5.5)."""
 from __future__ import annotations
 
 import json
 
 from custom_components.alarm_management.alertes import (
     Alertes,
+    AnnulerAppels,
     Appeler,
     Categorie,
     Contact,
+    Inscrire,
+    Moyen,
     Notifier,
     Publier,
     ReglagesAlertes,
@@ -51,7 +54,7 @@ def test_anti_repetition_une_heure():
 
 def test_rodage_prefixe():
     effets = fabrique(rodage=True).ouvrir(Categorie.MAINTENANCE, "Pile faible : Porte", 0.0)
-    assert all(e.message.startswith("[Rodage] ") for e in effets if isinstance(e, Notifier))
+    assert [e.message for e in effets if isinstance(e, Notifier)] == ["[Rodage] Pile faible : Porte"]
 
 
 def test_cascade_ouverte_notifie_rang_1_et_secours():
@@ -109,3 +112,326 @@ def test_rodage_cascade_premier_rang_seul_et_secours_prefixe():
     effets = fabrique(rodage=True).ouvrir(Categorie.INCENDIE, "x", 0.0)
     assert [e.contact for e in effets if isinstance(e, Notifier)] == ["a"]
     assert [e.message for e in effets if isinstance(e, Secours)] == ["[Rodage] x"]
+
+
+# ------------------------------------------------------------------ cascade
+
+
+def test_cascade_temps():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    assert al.prochaine_echeance() == 120.0
+    assert [(type(e).__name__, e.contact) for e in al.tic(120.0) if isinstance(e, Appeler)] == [("Appeler", "a")]
+    effets = al.tic(180.0)
+    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["b"]
+    al.tic(300.0); al.tic(360.0)  # appel b, puis tour 2 rang 1
+    assert al.ouvertes()[0]["tour"] == 2
+
+
+def test_cascade_terminee_reste_ouverte_puis_relancee():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    for t in range(0, 2000, 30):
+        al.tic(float(t))
+    assert al.ouvertes()[0]["terminee"] is True and al.prochaine_echeance() is None
+    effets = al.ouvrir(Categorie.INTRUSION, "y", 2000.0)
+    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["a"]
+
+
+def test_fusion_pendant_cascade():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    effets = al.ouvrir(Categorie.INTRUSION, "y", 10.0)
+    assert not [e for e in effets if isinstance(e, (Notifier, Appeler))]
+    assert len(al.ouvertes()) == 1
+
+
+def test_contact_sans_notification_appele_tout_de_suite():
+    al = fabrique(contacts=[Contact("a", "Anne", 1, False, True)])
+    effets = al.ouvrir(Categorie.PANIQUE, "x", 0.0)
+    assert [e.contact for e in effets if isinstance(e, Appeler)] == ["a"]
+
+
+def test_acquittement_touche_fin_d_alerte_idempotent():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    cle = al.ouvertes()[0]["cle"]
+    effets = al.acquitter(cle, 130.0, par="Anne", contact="a", moyen=Moyen.TOUCHE)
+    assert AnnulerAppels(cle) in effets
+    assert [e.nom for e in effets if isinstance(e, Publier)] == ["alert_acknowledged", "alert_closed"]
+    assert [e.contact for e in effets if isinstance(e, Notifier) and not e.critique] == ["a"]
+    assert al.acquitter(cle, 131.0, par="Anne", contact="a", moyen=Moyen.BOUTON) == []
+    assert al.ouvertes() == [] and al.prochaine_echeance() is None
+
+
+def test_arret_acquitte_sauf_contrainte():
+    al = fabrique()
+    al.contrainte(0.0, contact="b", par="Bruno", texte="Alerte silencieuse")
+    al.ouvrir(Categorie.FUITE, "x", 5.0)
+    al.arret(10.0, par="Télécommande SC")
+    assert [o["categorie"] for o in al.ouvertes(publiques=False)] == ["contrainte"]
+
+
+def test_contrainte_fusionne_et_reste_invisible():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "Intrusion : Baie", 0.0)
+    effets = al.contrainte(30.0, contact="a", par="Anne", texte="Alerte silencieuse : code sous contrainte saisi par Anne à 03:12")
+    assert [e.nom for e in effets if isinstance(e, Publier)] == ["alert_acknowledged", "alert_closed"]  # l'intrusion, vue de l'extérieur
+    assert not [e for e in effets if isinstance(e, Secours)]
+    assert all(e.contact != "a" for e in effets if isinstance(e, (Notifier, Appeler)))
+    assert not [e for e in effets if isinstance(e, Notifier) and not e.critique]  # pas de fin d'alerte
+    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["b"]
+    assert "Intrusion : Baie" in next(e.message for e in effets if isinstance(e, Notifier))
+    assert al.ouvertes() == [] and [o["categorie"] for o in al.ouvertes(publiques=False)] == ["contrainte"]
+    assert all(e.masque for e in effets if isinstance(e, Inscrire) and e.cle == al.ouvertes(publiques=False)[0]["cle"])
+
+
+def test_contrainte_pas_acquittee_par_son_auteur():
+    al = fabrique()
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    cle = al.ouvertes(publiques=False)[0]["cle"]
+    assert al.acquitter(cle, 1.0, par="Anne", contact="a", moyen=Moyen.CODE) == []
+    assert [e.nom for e in al.acquitter(cle, 2.0, par="Bruno", contact="b", moyen=Moyen.TOUCHE) if isinstance(e, Publier)] == ["alert_acknowledged", "alert_closed"]
+
+
+def test_rodage_cascade_premier_rang_seulement():
+    al = fabrique(rodage=True)
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    contactes = {e.contact for t in range(0, 2000, 30) for e in al.tic(float(t)) if isinstance(e, (Notifier, Appeler))}
+    assert contactes <= {"a"}
+
+
+def test_essai_ferme_sans_acquittement():
+    al = fabrique()
+    effets = al.essai(0.0)
+    assert [type(e).__name__ for e in effets if isinstance(e, (Notifier, Appeler))] == ["Notifier", "Appeler"]
+    al.tic(180.0)
+    assert al.ouvertes() == []
+
+
+def test_restauration_personne_retiree_continue():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    al2 = Alertes.restaurer(json.loads(json.dumps(al.instantane())), ReglagesAlertes(), [B], lambda t: "03:12")
+    contactes = {e.contact for t in range(0, 2000, 30) for e in al2.tic(float(t)) if isinstance(e, (Notifier, Appeler))}
+    assert contactes == {"b"}
+
+
+# ------------------------------------------------- compléments (tâche 2)
+
+
+def test_echeance_passee_pendant_un_arret_un_seul_pas():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    effets = al.tic(10_000.0)  # HA arrêté longtemps : appel de a, puis rang 2
+    assert [(type(e).__name__, e.contact) for e in effets if isinstance(e, (Notifier, Appeler))] == [
+        ("Appeler", "a"),
+        ("Notifier", "b"),
+    ]
+    assert al.prochaine_echeance() > 10_000.0
+    assert al.ouvertes()[0]["tour"] == 1
+
+
+def test_appel_voix_et_priorite():
+    al = fabrique()
+    al.ouvrir(Categorie.PANIQUE, "Panique (Anne) à 03:12", 0.0)
+    (appel,) = [e for e in al.tic(120.0) if isinstance(e, Appeler)]
+    assert appel.message == "Panique (Anne) à 03:12 Appuyez sur 1 pour acquitter."
+    assert appel.priorite == 1
+
+
+def test_cascade_terminee_inscrite():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    messages = [e.message for t in range(0, 2000, 30) for e in al.tic(float(t)) if isinstance(e, Inscrire)]
+    assert messages == ["Cascade terminée sans acquittement"]
+
+
+def test_relance_complete_sur_la_meme_alerte():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    cle = al.ouvertes()[0]["cle"]
+    for t in range(0, 2000, 30):
+        al.tic(float(t))
+    effets = al.ouvrir(Categorie.INTRUSION, "y", 2000.0)
+    assert Inscrire(cle, "y", False) in effets
+    assert [e.message for e in effets if isinstance(e, Secours)] == ["y"]
+    assert not [e for e in effets if isinstance(e, Publier)]
+    (o,) = al.ouvertes()
+    assert (o["cle"], o["tour"], o["rang"], o["terminee"], o["message"]) == (cle, 1, 1, False, "y")
+    assert al.prochaine_echeance() == 2120.0
+
+
+def test_fusion_inscrite_sans_relancer():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    cle = al.ouvertes()[0]["cle"]
+    assert al.ouvrir(Categorie.INTRUSION, "y", 10.0) == [Inscrire(cle, "y", False)]
+    assert al.prochaine_echeance() == 120.0
+    assert al.ouvertes()[0]["message"] == "x"
+
+
+def test_autre_categorie_sa_propre_cascade():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    effets = al.ouvrir(Categorie.INCENDIE, "f", 10.0)
+    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["a"]
+    assert len(al.ouvertes()) == 2
+
+
+def test_acquittement_textes_et_secours():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    al.tic(180.0)  # b notifié
+    al.tic(360.0)  # tour 2 : a notifié de nouveau
+    cle = al.ouvertes()[0]["cle"]
+    effets = al.acquitter(cle, 400.0, par="Bruno", contact="b", moyen=Moyen.BOUTON)
+    assert Inscrire(cle, "Intrusion acquittée par Bruno (bouton) à 03:12", False) in effets
+    assert [e.donnees for e in effets if isinstance(e, Publier)] == [
+        {"cle": cle, "categorie": "intrusion", "par": "Bruno", "moyen": "bouton"},
+        {"cle": cle, "categorie": "intrusion"},
+    ]
+    fins = [e for e in effets if isinstance(e, Notifier)]
+    assert [(n.contact, n.critique, n.bouton) for n in fins] == [("a", False, False), ("b", False, False)]
+    assert {n.message for n in fins} == {"Alerte Intrusion acquittée par Bruno à 03:12"}
+    assert [e.message for e in effets if isinstance(e, Secours)] == ["Alerte Intrusion acquittée par Bruno à 03:12"]
+
+
+def test_acquittement_alerte_inconnue():
+    assert fabrique().acquitter("inconnue", 0.0, par="Anne", contact="a", moyen=Moyen.CODE) == []
+
+
+def test_contrainte_pas_fermee_par_arret_ni_par_moyen_arret():
+    al = fabrique()
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    cle = al.ouvertes(publiques=False)[0]["cle"]
+    assert al.arret(1.0, par="Bruno") == []
+    assert al.acquitter(cle, 2.0, par="Bruno", contact="b", moyen=Moyen.ARRET) == []
+    assert len(al.ouvertes(publiques=False)) == 1
+
+
+def test_contrainte_close_demasquee_et_fin_d_alerte_sans_secours():
+    al = fabrique()
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    cle = al.ouvertes(publiques=False)[0]["cle"]
+    effets = al.acquitter(cle, 2.0, par="Bruno", contact="b", moyen=Moyen.TOUCHE)
+    assert all(not e.masque for e in effets if isinstance(e, Inscrire))
+    assert not [e for e in effets if isinstance(e, Secours)]
+    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["b"]
+
+
+def test_contrainte_message_cite_les_alertes_fondues():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "Intrusion : Baie", 0.0)
+    al.ouvrir(Categorie.INCENDIE, "Incendie : Cuisine", 1.0)
+    effets = al.contrainte(30.0, contact="a", par="Anne", texte="Alerte silencieuse")
+    (notif,) = [e for e in effets if isinstance(e, Notifier)]
+    assert notif.message == "Alerte silencieuse, après Intrusion : Baie, après Incendie : Cuisine"
+    assert [e.nom for e in effets if isinstance(e, Publier)] == ["alert_acknowledged", "alert_closed"] * 2
+    acquittees = [e.donnees for e in effets if isinstance(e, Publier) and e.nom == "alert_acknowledged"]
+    assert {(d["par"], d["moyen"]) for d in acquittees} == {("Anne", "arret")}
+    assert {e.cle for e in effets if isinstance(e, AnnulerAppels)} == {d["cle"] for d in acquittees}
+
+
+def test_contrainte_sans_alerte_ouverte_texte_inchange():
+    al = fabrique()
+    effets = al.contrainte(0.0, contact="a", par="Anne", texte="Alerte silencieuse")
+    assert [e.message for e in effets if isinstance(e, Notifier)] == ["Alerte silencieuse"]
+    assert not [e for e in effets if isinstance(e, Publier)]
+
+
+def test_essai_voix_contact_choisi_et_refus():
+    al = fabrique()
+    effets = al.essai(0.0, contact="b")
+    assert [e.contact for e in effets if isinstance(e, (Notifier, Appeler))] == ["b", "b"]
+    (appel,) = [e for e in effets if isinstance(e, Appeler)]
+    assert appel.message == "Essai de la chaîne d'alerte. Appuyez sur 1 pour acquitter."
+    assert appel.priorite == 5
+    assert al.essai(1.0) == []  # un essai à la fois
+    assert fabrique().essai(0.0, contact="inconnu") == []
+    assert fabrique(contacts=[V]).essai(0.0) == []  # personne au rang 1 ou plus
+
+
+def test_essai_sans_acquittement_inscrit_et_publie():
+    al = fabrique()
+    al.essai(0.0)
+    cle = al.ouvertes()[0]["cle"]
+    assert al.prochaine_echeance() == 180.0
+    effets = al.tic(180.0)
+    assert AnnulerAppels(cle) in effets
+    assert Inscrire(cle, "Essai sans acquittement", False) in effets
+    assert [e.nom for e in effets if isinstance(e, Publier)] == ["alert_closed"]
+    assert not [e for e in effets if isinstance(e, (Notifier, Appeler))]
+    assert al.prochaine_echeance() is None
+
+
+def test_essai_acquitte():
+    al = fabrique()
+    al.essai(0.0)
+    cle = al.ouvertes()[0]["cle"]
+    effets = al.acquitter(cle, 20.0, par="Anne", contact="a", moyen=Moyen.TOUCHE)
+    assert [e.nom for e in effets if isinstance(e, Publier)] == ["alert_acknowledged", "alert_closed"]
+    assert al.ouvertes() == []
+
+
+def test_issue_appel_notee():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    cle = al.ouvertes()[0]["cle"]
+    al.tic(120.0)
+    effets = al.issue_appel(cle, "a", "sans_reponse", 150.0)
+    assert [e.cle for e in effets if isinstance(e, Inscrire)] == [cle]
+    prevenus = al.ouvertes()[0]["prevenus"]
+    assert [(p["canal"], p["issue"]) for p in prevenus] == [("notification", None), ("appel", "sans_reponse")]
+    assert al.ouvertes()  # l'issue ne ferme pas l'alerte
+    assert al.issue_appel("inconnue", "a", "acquitte", 151.0) == []
+
+
+def test_issue_acquitte_apres_fermeture_ignoree():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    cle = al.ouvertes()[0]["cle"]
+    al.tic(120.0)
+    al.acquitter(cle, 130.0, par="Anne", contact="a", moyen=Moyen.TOUCHE)
+    assert al.issue_appel(cle, "a", "acquitte", 131.0) == []
+
+
+def test_issue_contrainte_masquee():
+    al = fabrique()
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    cle = al.ouvertes(publiques=False)[0]["cle"]
+    al.tic(120.0)
+    effets = al.issue_appel(cle, "b", "sans_touche", 150.0)
+    assert effets and all(e.masque for e in effets if isinstance(e, Inscrire))
+
+
+def test_restauration_echeances_illisibles():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    donnees = json.loads(json.dumps(al.instantane()))
+    donnees["alertes"][0]["appel_a"] = "demain"
+    donnees["alertes"][0]["suivant_a"] = True
+    al2 = Alertes.restaurer(donnees, ReglagesAlertes(), [A, B], lambda t: "03:12")
+    assert al2.tic(500.0) == [] and al2.prochaine_echeance() is None
+    # sans échéance, la cascade est arrêtée : un nouvel événement la relance
+    effets = al2.ouvrir(Categorie.INTRUSION, "y", 600.0)
+    assert [e.contact for e in effets if isinstance(e, Notifier)] == ["a"]
+
+
+def test_restauration_garde_l_etat_de_cascade():
+    al = fabrique()
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    al.tic(180.0)
+    al2 = Alertes.restaurer(json.loads(json.dumps(al.instantane())), ReglagesAlertes(), [A, B], lambda t: "03:12")
+    assert al2.prochaine_echeance() == al.prochaine_echeance() == 300.0
+    assert [e.contact for e in al2.tic(300.0) if isinstance(e, Appeler)] == ["b"]
+
+
+def test_delai_appel_plus_long_que_suivant_appel_garde():
+    al = Alertes(ReglagesAlertes(delai_appel=200, delai_suivant=180), [A, B], lambda t: "03:12")
+    al.ouvrir(Categorie.INTRUSION, "x", 0.0)
+    effets = al.tic(180.0)
+    assert [(type(e).__name__, e.contact) for e in effets if isinstance(e, (Notifier, Appeler))] == [
+        ("Appeler", "a"),
+        ("Notifier", "b"),
+    ]

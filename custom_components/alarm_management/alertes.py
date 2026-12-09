@@ -9,7 +9,8 @@ Deux familles d'alertes (spec § 5.1 à 5.3) :
 
 * cascade (contrainte, panique, intrusion, incendie, fuite, essai) : l'alerte
   reste ouverte jusqu'à son acquittement ; elle prévient le premier rang
-  aussitôt, puis les suivants (cascade chronométrée, tâche suivante) ;
+  aussitôt, l'appelle après ``delai_appel``, passe au rang suivant après
+  ``delai_suivant`` ; deux tours, puis la cascade s'arrête (alerte ouverte) ;
 * notification seule (défaut, maintenance, mise en marche impossible, chaîne) :
   envoyée aux personnes du premier rang puis close aussitôt ; défaut et chaîne
   y ajoutent le secours.
@@ -26,6 +27,7 @@ Effets
 """
 from __future__ import annotations
 
+import math
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -37,6 +39,10 @@ EV_ALERTE_ACQUITTEE = "alert_acknowledged"
 EV_ALERTE_CLOSE = "alert_closed"
 
 PREFIXE_RODAGE = "[Rodage] "
+SUFFIXE_VOIX = " Appuyez sur 1 pour acquitter."
+TEXTE_ESSAI = "Essai de la chaîne d'alerte."
+TEXTE_CASCADE_TERMINEE = "Cascade terminée sans acquittement"
+TEXTE_ESSAI_SANS_ACQUITTEMENT = "Essai sans acquittement"
 
 
 class Categorie(StrEnum):
@@ -86,6 +92,30 @@ LIBELLES: dict[Categorie, str] = {
     Categorie.MARCHE_IMPOSSIBLE: "Mise en marche impossible",
     Categorie.CHAINE: "Chaîne d'alerte",
     Categorie.ESSAI: "Essai",
+}
+
+
+class Moyen(StrEnum):
+    """Moyen d'acquittement (spec § 5.4)."""
+
+    TOUCHE = "touche"
+    BOUTON = "bouton"
+    CODE = "code"
+    ARRET = "arret"
+
+
+LIBELLES_MOYEN: dict[Moyen, str] = {
+    Moyen.TOUCHE: "touche 1",
+    Moyen.BOUTON: "bouton",
+    Moyen.CODE: "code",
+    Moyen.ARRET: "arrêt",
+}
+# Issues d'un appel (spec § 6), telles qu'inscrites au journal.
+LIBELLES_ISSUE: dict[str, str] = {
+    "acquitte": "acquitté (touche 1)",
+    "sans_touche": "terminé sans touche 1",
+    "sans_reponse": "pas de réponse",
+    "echec": "échec",
 }
 
 # Catégories qui suivent une cascade (l'essai éprouve la cascade sans secours).
@@ -220,16 +250,24 @@ class _Alerte:
             auteur=d.get("auteur"),
             tour=int(d.get("tour", 1)),
             rang=int(d.get("rang", 0)),
-            appel_a=d.get("appel_a"),
-            suivant_a=d.get("suivant_a"),
+            appel_a=_instant(d.get("appel_a")),
+            suivant_a=_instant(d.get("suivant_a")),
             prevenus=[dict(p) for p in d.get("prevenus", []) if isinstance(p, Mapping)],
             secours=bool(d.get("secours", False)),
             terminee=bool(d.get("terminee", False)),
         )
 
 
+def _instant(valeur: Any) -> float | None:
+    """Échéance restaurée : un nombre fini, sinon ``None`` (valeur illisible)."""
+    if isinstance(valeur, bool) or not isinstance(valeur, (int, float)):
+        return None
+    valeur = float(valeur)
+    return valeur if math.isfinite(valeur) else None
+
+
 class Alertes:
-    """Moteur d'alertes : ouverture, cascade, instantané."""
+    """Moteur d'alertes : ouverture, cascade, acquittement, instantané."""
 
     def __init__(
         self,
@@ -257,7 +295,11 @@ class Alertes:
         auteur: str | None = None,
     ) -> list[EffetAlerte]:
         """Ouvre une alerte ; ``repetition`` est la clé d'anti-répétition
-        (``None`` : aucune), ``auteur`` le contact retiré (contrainte)."""
+        (``None`` : aucune), ``auteur`` le contact retiré (contrainte).
+
+        Une seule alerte de cascade ouverte par catégorie : un nouvel
+        événement s'ajoute à celle qui tourne (journal seul), ou relance une
+        cascade complète sur la même alerte si la sienne est terminée."""
         if repetition is not None:
             cle_rep = f"{categorie.value}|{repetition}"
             derniere = self._dernieres.get(cle_rep)
@@ -265,6 +307,14 @@ class Alertes:
                 return []
             self._dernieres[cle_rep] = maintenant
             self._purger_repetitions(maintenant)
+
+        masque = categorie is Categorie.CONTRAINTE
+        if categorie in CASCADE:
+            existante = next(
+                (a for a in self._alertes.values() if a.categorie is categorie), None
+            )
+            if existante is not None:
+                return self._fusionner(existante, texte, maintenant)
 
         alerte = _Alerte(
             cle=uuid.uuid4().hex,
@@ -274,24 +324,45 @@ class Alertes:
             capteur=capteur,
             auteur=auteur,
         )
-        masque = categorie is Categorie.CONTRAINTE
         effets: list[EffetAlerte] = [Inscrire(alerte.cle, texte, masque)]
         if not masque:
             effets.append(Publier(EV_ALERTE_OUVERTE, self._donnees_evenement(alerte)))
 
         if categorie in _A_CASCADE:
-            effets += self._notifier_premier_rang(alerte, maintenant, cascade=True)
-            if categorie in _A_SECOURS:
-                effets += self._prevenir_secours(alerte)
-            alerte.suivant_a = maintenant + self.reglages.delai_suivant
-            alerte.appel_a = maintenant + self.reglages.delai_appel
             self._alertes[alerte.cle] = alerte
+            effets += self._lancer_cascade(alerte, maintenant)
             return effets
 
-        effets += self._notifier_premier_rang(alerte, maintenant, cascade=False)
+        rangs = self._rangs(alerte)
+        for c in self._membres(alerte, rangs[0]) if rangs else []:
+            if c.notification:
+                effets.append(self._notification(alerte, c, maintenant, cascade=False))
         if categorie in _A_SECOURS:
             effets += self._prevenir_secours(alerte)
         effets.append(Publier(EV_ALERTE_CLOSE, self._donnees_evenement(alerte)))
+        return effets
+
+    def _fusionner(self, alerte: _Alerte, texte: str, maintenant: float) -> list[EffetAlerte]:
+        """Nouvel événement d'une catégorie déjà ouverte : inscrit ; relance la
+        cascade (au nouveau message) si elle ne tourne plus."""
+        effets: list[EffetAlerte] = [
+            Inscrire(alerte.cle, texte, alerte.categorie is Categorie.CONTRAINTE)
+        ]
+        # Sans échéance (cascade finie, ou restaurée illisible), elle ne tourne plus.
+        if not alerte.terminee and alerte.suivant_a is not None:
+            return effets
+        alerte.message = texte
+        alerte.terminee = False
+        effets += self._lancer_cascade(alerte, maintenant)
+        return effets
+
+    def _lancer_cascade(self, alerte: _Alerte, maintenant: float) -> list[EffetAlerte]:
+        """Cascade complète : tour 1, premier rang, puis le secours."""
+        alerte.tour = 1
+        rangs = self._rangs(alerte)
+        effets = self._lancer_rang(alerte, rangs[0] if rangs else 0, maintenant)
+        if alerte.categorie in _A_SECOURS:
+            effets += self._prevenir_secours(alerte)
         return effets
 
     def _purger_repetitions(self, maintenant: float) -> None:
@@ -303,47 +374,119 @@ class Alertes:
         """Message envoyé : préfixé en rodage."""
         return PREFIXE_RODAGE + texte if self.reglages.rodage else texte
 
-    def _premier_rang(self, alerte: _Alerte) -> list[Contact]:
-        """Personnes du premier rang (rang > 0), hors l'auteur d'une contrainte."""
-        candidats = [
-            c for c in self.contacts if c.rang > 0 and c.ident != alerte.auteur
-        ]
-        if not candidats:
-            return []
-        premier = min(c.rang for c in candidats)
-        return [c for c in candidats if c.rang == premier]
+    # --------------------------------------------------------------- cascade
 
-    def _notifier_premier_rang(
-        self, alerte: _Alerte, maintenant: float, *, cascade: bool
-    ) -> list[EffetAlerte]:
-        """Notifie le premier rang (celles qui ont un service de notification)."""
-        rang = self._premier_rang(alerte)
-        if cascade and rang:
-            alerte.rang = rang[0].rang
+    def _rangs(self, alerte: _Alerte) -> list[int]:
+        """Rangs de la cascade (rang > 0), hors l'auteur d'une contrainte ; en
+        rodage, le premier seulement."""
+        rangs = sorted(
+            {c.rang for c in self.contacts if c.rang > 0 and c.ident != alerte.auteur}
+        )
+        return rangs[:1] if self.reglages.rodage else rangs
+
+    def _membres(self, alerte: _Alerte, rang: int) -> list[Contact]:
+        """Personnes d'un rang, hors l'auteur d'une contrainte."""
+        return [
+            c
+            for c in self.contacts
+            if rang > 0 and c.rang == rang and c.ident != alerte.auteur
+        ]
+
+    def _lancer_rang(self, alerte: _Alerte, rang: int, maintenant: float) -> list[EffetAlerte]:
+        """Prévient un rang : notification à qui l'a, appel tout de suite à qui
+        n'a que le téléphone ; l'appel des autres attend ``delai_appel``."""
+        alerte.rang = rang
         effets: list[EffetAlerte] = []
-        for c in rang:
-            if not c.notification:
-                continue
+        appel_differe = False
+        for c in self._membres(alerte, rang):
+            if c.notification:
+                effets.append(self._notification(alerte, c, maintenant, cascade=True))
+                appel_differe = appel_differe or c.appel
+            elif c.appel:
+                effets.append(self._appel(alerte, c, maintenant))
+        alerte.appel_a = maintenant + self.reglages.delai_appel if appel_differe else None
+        alerte.suivant_a = maintenant + self.reglages.delai_suivant
+        return effets
+
+    def _appeler_rang(self, alerte: _Alerte, maintenant: float) -> list[EffetAlerte]:
+        """Appel différé du rang en cours (personnes notifiées qui ont un
+        téléphone)."""
+        alerte.appel_a = None
+        return [
+            self._appel(alerte, c, maintenant)
+            for c in self._membres(alerte, alerte.rang)
+            if c.notification and c.appel
+        ]
+
+    def _avancer(self, alerte: _Alerte, maintenant: float) -> list[EffetAlerte]:
+        """Rang suivant ; après le dernier, second tour, puis fin de cascade
+        (l'alerte reste ouverte). Un essai n'a qu'un tour : il se ferme."""
+        effets: list[EffetAlerte] = []
+        if alerte.appel_a is not None:  # appel encore dû : il passe d'abord
+            effets += self._appeler_rang(alerte, maintenant)
+        if alerte.categorie is Categorie.ESSAI:
+            return effets + self._fermer_essai(alerte)
+        rangs = self._rangs(alerte)
+        suivant = next((r for r in rangs if r > alerte.rang), None)
+        if suivant is None and alerte.tour == 1 and rangs:
+            alerte.tour = 2
+            suivant = rangs[0]
+        if suivant is None:
+            alerte.terminee = True
+            alerte.appel_a = alerte.suivant_a = None
             effets.append(
-                Notifier(
-                    cle=alerte.cle,
-                    contact=c.ident,
-                    titre=LIBELLES[alerte.categorie],
-                    message=self._texte(alerte.message),
-                    critique=cascade,
-                    bouton=cascade,
+                Inscrire(
+                    alerte.cle,
+                    TEXTE_CASCADE_TERMINEE,
+                    alerte.categorie is Categorie.CONTRAINTE,
                 )
             )
-            alerte.prevenus.append(
-                {
-                    "contact": c.ident,
-                    "nom": c.nom,
-                    "canal": "notification",
-                    "a": maintenant,
-                    "issue": None,
-                }
-            )
-        return effets
+            return effets
+        return effets + self._lancer_rang(alerte, suivant, maintenant)
+
+    def _fermer_essai(self, alerte: _Alerte) -> list[EffetAlerte]:
+        """Essai sans acquittement à la fin de son tour : fermé."""
+        del self._alertes[alerte.cle]
+        return [
+            AnnulerAppels(alerte.cle),
+            Inscrire(alerte.cle, TEXTE_ESSAI_SANS_ACQUITTEMENT, False),
+            Publier(EV_ALERTE_CLOSE, {"cle": alerte.cle, "categorie": alerte.categorie.value}),
+        ]
+
+    def _notification(
+        self, alerte: _Alerte, c: Contact, maintenant: float, *, cascade: bool
+    ) -> Notifier:
+        """Notification d'alerte (critique et avec bouton pour une cascade)."""
+        self._noter(alerte, c, "notification", maintenant)
+        return Notifier(
+            cle=alerte.cle,
+            contact=c.ident,
+            titre=LIBELLES[alerte.categorie],
+            message=self._texte(alerte.message),
+            critique=cascade,
+            bouton=cascade,
+        )
+
+    def _appel(self, alerte: _Alerte, c: Contact, maintenant: float) -> Appeler:
+        """Appel vocal : le message, puis la consigne d'acquittement."""
+        self._noter(alerte, c, "appel", maintenant)
+        priorite = (
+            PRIORITE.index(alerte.categorie)
+            if alerte.categorie in PRIORITE
+            else len(PRIORITE)
+        )
+        return Appeler(
+            cle=alerte.cle,
+            contact=c.ident,
+            message=self._texte(alerte.message) + SUFFIXE_VOIX,
+            priorite=priorite,
+        )
+
+    @staticmethod
+    def _noter(alerte: _Alerte, c: Contact, canal: str, maintenant: float) -> None:
+        alerte.prevenus.append(
+            {"contact": c.ident, "nom": c.nom, "canal": canal, "a": maintenant, "issue": None}
+        )
 
     def _prevenir_secours(self, alerte: _Alerte) -> list[EffetAlerte]:
         alerte.secours = True
@@ -358,6 +501,152 @@ class Alertes:
             "capteur": alerte.capteur,
             "ouverte_a": alerte.ouverte_a,
         }
+
+    # --------------------------------------------------------- acquittement
+
+    def acquitter(
+        self,
+        cle: str,
+        maintenant: float,
+        *,
+        par: str,
+        contact: str | None,
+        moyen: Moyen,
+    ) -> list[EffetAlerte]:
+        """Acquitte une alerte ouverte ; ``[]`` si elle est close ou inconnue,
+        ou si c'est une contrainte acquittée par son auteur ou par l'arrêt."""
+        alerte = self._alertes.get(cle)
+        if alerte is None:
+            return []
+        if alerte.categorie is Categorie.CONTRAINTE and (
+            moyen is Moyen.ARRET or (contact is not None and contact == alerte.auteur)
+        ):
+            return []
+        return self._fermer(alerte, maintenant, par=par, moyen=moyen, fin=True)
+
+    def arret(self, maintenant: float, *, par: str) -> list[EffetAlerte]:
+        """Arrêt de l'alarme : acquitte toutes les alertes ouvertes sauf la
+        contrainte."""
+        effets: list[EffetAlerte] = []
+        for o in self.ouvertes():
+            effets += self.acquitter(o["cle"], maintenant, par=par, contact=None, moyen=Moyen.ARRET)
+        return effets
+
+    def _fermer(
+        self, alerte: _Alerte, maintenant: float, *, par: str, moyen: Moyen, fin: bool
+    ) -> list[EffetAlerte]:
+        """Ferme une alerte acquittée ; ``fin`` : envoie la fin d'alerte aux
+        personnes déjà notifiées (et au secours s'il avait été prévenu)."""
+        del self._alertes[alerte.cle]
+        heure = self.format_heure(maintenant)
+        libelle = LIBELLES[alerte.categorie]
+        cat = alerte.categorie.value
+        # Close, une contrainte n'est plus masquée.
+        effets: list[EffetAlerte] = [
+            AnnulerAppels(alerte.cle),
+            Inscrire(
+                alerte.cle,
+                f"{libelle} acquittée par {par} ({LIBELLES_MOYEN[moyen]}) à {heure}",
+                False,
+            ),
+            Publier(
+                EV_ALERTE_ACQUITTEE,
+                {"cle": alerte.cle, "categorie": cat, "par": par, "moyen": moyen.value},
+            ),
+            Publier(EV_ALERTE_CLOSE, {"cle": alerte.cle, "categorie": cat}),
+        ]
+        if not fin:
+            return effets
+        texte = self._texte(f"Alerte {libelle} acquittée par {par} à {heure}")
+        notifies = {p.get("contact") for p in alerte.prevenus if p.get("canal") == "notification"}
+        for c in self.contacts:
+            if c.notification and c.ident in notifies:
+                effets.append(Notifier(alerte.cle, c.ident, libelle, texte, False, False))
+        if alerte.secours:
+            effets.append(Secours(alerte.cle, texte))
+        return effets
+
+    def contrainte(
+        self, maintenant: float, *, contact: str, par: str, texte: str
+    ) -> list[EffetAlerte]:
+        """Code sous contrainte saisi par ``contact`` (spec § 5.4) : les alertes
+        ouvertes paraissent acquittées par lui (sans fin d'alerte) et leur
+        cascade continue en silence, fondue dans l'alerte contrainte, dont le
+        message les cite."""
+        effets: list[EffetAlerte] = []
+        for o in self.ouvertes():
+            alerte = self._alertes[o["cle"]]
+            if alerte.categorie in CASCADE:
+                texte += f", après {alerte.message}"
+            effets += self._fermer(alerte, maintenant, par=par, moyen=Moyen.ARRET, fin=False)
+        return effets + self.ouvrir(Categorie.CONTRAINTE, texte, maintenant, auteur=contact)
+
+    # ----------------------------------------------------------------- essai
+
+    def essai(self, maintenant: float, *, contact: str | None = None) -> list[EffetAlerte]:
+        """Essai de la chaîne vers ``contact`` (ou le premier rang) :
+        notification et appel tout de suite, un seul tour ; ``[]`` si un essai
+        est déjà en cours ou si personne n'est joignable."""
+        if any(a.categorie is Categorie.ESSAI for a in self._alertes.values()):
+            return []
+        alerte = _Alerte(
+            cle=uuid.uuid4().hex,
+            categorie=Categorie.ESSAI,
+            message=TEXTE_ESSAI,
+            ouverte_a=maintenant,
+        )
+        if contact is None:
+            rangs = self._rangs(alerte)
+            cibles = self._membres(alerte, rangs[0]) if rangs else []
+        else:
+            cibles = [c for c in self.contacts if c.ident == contact]
+        cibles = [c for c in cibles if c.notification or c.appel]
+        if not cibles:
+            return []
+        effets: list[EffetAlerte] = [
+            Inscrire(alerte.cle, TEXTE_ESSAI, False),
+            Publier(EV_ALERTE_OUVERTE, self._donnees_evenement(alerte)),
+        ]
+        for c in cibles:
+            if c.notification:
+                effets.append(self._notification(alerte, c, maintenant, cascade=True))
+            if c.appel:
+                effets.append(self._appel(alerte, c, maintenant))
+        alerte.rang = cibles[0].rang
+        alerte.suivant_a = maintenant + self.reglages.delai_suivant
+        self._alertes[alerte.cle] = alerte
+        return effets
+
+    # ---------------------------------------------------------------- appels
+
+    def issue_appel(
+        self, cle: str, contact: str, issue: str, maintenant: float
+    ) -> list[EffetAlerte]:
+        """Issue d'un appel, notée dans l'alerte et au journal ; ``"acquitte"``
+        ne ferme rien (la touche passe par ``acquitter``). ``[]`` si l'alerte
+        est close ou inconnue."""
+        alerte = self._alertes.get(cle)
+        if alerte is None:
+            return []
+        appels = [
+            p
+            for p in alerte.prevenus
+            if p.get("contact") == contact and p.get("canal") == "appel"
+        ]
+        # Le dernier appel sans issue, à défaut le dernier appel.
+        cibles = [p for p in appels if p.get("issue") is None] or appels
+        if cibles:
+            cibles[-1]["issue"] = issue
+        nom = next((c.nom for c in self.contacts if c.ident == contact), None)
+        if nom is None:
+            nom = next((p.get("nom") for p in reversed(appels)), contact)
+        return [
+            Inscrire(
+                cle,
+                f"Appel de {nom} : {LIBELLES_ISSUE.get(issue, issue)}",
+                alerte.categorie is Categorie.CONTRAINTE,
+            )
+        ]
 
     # --------------------------------------------------------------- lecture
 
@@ -391,13 +680,31 @@ class Alertes:
     # ----------------------------------------------------------------- temps
 
     def prochaine_echeance(self) -> float | None:
-        """Instant du prochain réveil nécessaire (la cascade chronométrée est
-        l'objet de la tâche suivante : aucun pour l'instant)."""
-        return None
+        """Instant du prochain réveil nécessaire, ``None`` s'il n'y en a pas."""
+        return min(
+            (
+                t
+                for a in self._alertes.values()
+                for t in (a.appel_a, a.suivant_a)
+                if t is not None
+            ),
+            default=None,
+        )
 
     def tic(self, maintenant: float) -> list[EffetAlerte]:
-        """Traite les échéances atteintes (cascade chronométrée : tâche suivante)."""
-        return []
+        """Traite toutes les échéances atteintes (une échéance passée pendant
+        un arrêt s'exécute ici ; la suite repart de ``maintenant``)."""
+        effets: list[EffetAlerte] = []
+        for alerte in list(self._alertes.values()):
+            while alerte.cle in self._alertes:
+                appel, suivant = alerte.appel_a, alerte.suivant_a
+                if appel is not None and appel <= maintenant and (suivant is None or appel <= suivant):
+                    effets += self._appeler_rang(alerte, maintenant)
+                elif suivant is not None and suivant <= maintenant:
+                    effets += self._avancer(alerte, maintenant)
+                else:
+                    break
+        return effets
 
     # ----------------------------------------------------------- persistance
 
