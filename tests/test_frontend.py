@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -104,3 +105,39 @@ def test_panneau_carte_alerte():
     assert 'type="password"' in js
     for libelle in ("opérationnelle", "en défaut", "non vérifiable"):
         assert libelle in js
+
+
+def _methode(js: str, nom: str) -> str:
+    """Corps (approché) d'une méthode du panneau : jusqu'à la suivante."""
+    trouve = re.search(rf"\n  (async )?{nom}\(", js)
+    assert trouve is not None, nom
+    debut = trouve.start()
+    suite = re.search(r"\n  (async )?_?[a-zA-Z]+\(", js[debut + 1 :])
+    return js[debut : debut + 1 + suite.start()] if suite else js[debut:]
+
+
+def test_panneau_code_d_alerte_oublie_apres_30_s():
+    """Relecture finale : le champ de code d'acquittement est vidé après
+    OUBLI_CODE_MS, comme le code du pavé."""
+    js = JS.read_text(encoding="utf-8")
+    assert "addEventListener('input'" in js
+    saisie = _methode(js, "_surSaisie")
+    assert "code-alerte" in saisie and "OUBLI_CODE_MS" in saisie
+    assert "_oublierCodeAlerte" in _methode(js, "disconnectedCallback")
+    oubli = _methode(js, "_oublierCodeAlerte")
+    assert "value = ''" in oubli and "clearTimeout" in oubli
+
+
+def test_panneau_erreur_d_acquittement_dans_la_carte_d_alerte():
+    js = JS.read_text(encoding="utf-8")
+    acquitter = _methode(js, "_acquitter")
+    assert "this._avisAlerte = { type: 'erreur'" in acquitter
+    assert "this._avis = { type: 'erreur'" not in acquitter
+    assert "this._avisAlerte" in _methode(js, "_rendreAlerte")
+
+
+def test_panneau_essai_chaine_refuse():
+    js = JS.read_text(encoding="utf-8")
+    assert "Essai refusé" in js
+    essai = _methode(js, "_essaiChaine")
+    assert "alarm_management/essai_chaine" in essai and "r.ok" in essai

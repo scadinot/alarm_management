@@ -82,7 +82,7 @@
               "delai_suivant": "Delay before the next person",
               "sonnerie": "Ringing time",
               "duree_appel": "Maximum call duration",
-              "duree_entrant": "Incoming call window",
+              "duree_entrant": "Maximum incoming call duration",
               "informations": "Information message"
             },
             "data_description": {
@@ -96,7 +96,7 @@
               "delai_suivant": "Seconds before calling the next person; 0 to 3600.",
               "sonnerie": "Seconds the phone rings; 10 to 120.",
               "duree_appel": "Seconds; 20 to 300.",
-              "duree_entrant": "Seconds during which an incoming call is accepted after an alert; 60 to 1800.",
+              "duree_entrant": "Seconds; an answered incoming call (read-only voice menu) is hung up after this duration if the caller has not hung up; 60 to 1800.",
               "informations": "Optional template read to the person who answers."
             }
           },

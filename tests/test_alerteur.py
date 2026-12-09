@@ -789,3 +789,42 @@ async def test_telephone_non_configure_contrainte_masquee(hass, freezer):
     ]
     assert entree_appel.masque and entree_appel.alerte
     assert services["secours"] == []
+
+
+async def test_echec_d_envoi_pendant_une_contrainte(hass, freezer):
+    """Notification de la contrainte en échec : entrée masquée, ni alerte
+    chaîne ni secours ; démasquée à la fermeture."""
+    tous = capturer_tout(hass)
+    services = {nom: async_mock_service(hass, "notify", nom) for nom in ("mobile_app_a", "secours")}
+    entree = await installer(
+        hass,
+        contact(
+            "a", "A", rang=1, notify="notify.mobile_app_a",
+            code=EMPREINTE_A, contrainte=EMPREINTE_CONTRAINTE_A,
+        ),
+        contact("b", "B", rang=2, notify="notify.inexistant", code=EMPREINTE_B),
+        secours="notify.secours",
+    )
+    await stabiliser(hass, freezer)
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    assert await centrale.async_desarmer(code=CONTRAINTE_A, source="panneau")
+    await hass.async_block_till_done()
+
+    (echec,) = [
+        e for e in centrale.journal.lire(avec_masques=True)
+        if e.message == "Notification impossible vers B"
+    ]
+    assert echec.masque and echec.type == "notification" and echec.alerte
+    assert not [e for e in centrale.journal.lire() if "impossible" in e.message]
+    assert not [e for e in tous if e.event_type == f"{DOMAIN}_alert_opened"]
+    assert services["secours"] == [] and services["mobile_app_a"] == []
+
+    # B acquitte avec son bouton : la contrainte se ferme, l'échec se démasque.
+    hass.bus.async_fire(ACTION, {"action": f"ALARM_MANAGEMENT_ACK_{echec.alerte}_b"})
+    await hass.async_block_till_done()
+    assert centrale.alerteur.ouvertes(publiques=False) == []
+    assert [
+        e for e in centrale.journal.lire()
+        if e.message == "Notification impossible vers B" and e.alerte == echec.alerte
+    ]

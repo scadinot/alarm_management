@@ -1309,3 +1309,23 @@ async def test_migration_complete_les_options(hass):
     assert entree.options["delai_appel"] == 120
     assert entree.options["seuil_pile"] == 33
     assert set(OPTIONS_PAR_DEFAUT) <= set(entree.options)
+
+
+def test_libelle_duree_maximale_appel_entrant():
+    """Relecture finale : ``duree_entrant`` est la durée maximale d'un appel
+    entrant (raccrochage de sécurité), pas une fenêtre après une alerte."""
+    from pathlib import Path
+
+    racine = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    attendus = {
+        "strings.json": ("Maximum incoming call duration", "hung up"),
+        "translations/en.json": ("Maximum incoming call duration", "hung up"),
+        "translations/fr.json": ("Durée maximale d'un appel entrant", "raccroch"),
+    }
+    for fichier, (libelle, aide) in attendus.items():
+        alertes = json.loads((racine / fichier).read_text(encoding="utf-8"))["options"]["step"][
+            "init"
+        ]["sections"]["alertes"]
+        assert alertes["data"]["duree_entrant"] == libelle, fichier
+        texte = alertes["data_description"]["duree_entrant"]
+        assert aide in texte and "alert" not in texte.lower(), fichier

@@ -13,28 +13,28 @@ Lot 2 : les alertes. L'alarme prévient les personnes, sait qu'elles ont reçu l
 ### Ajouté — alertes
 
 - **Moteur d'alertes** pur, sans dépendance à Home Assistant : une alerte par catégorie (intrusion, incendie, fuite d'eau, panique, contrainte, défaut, maintenance, chaîne d'alerte, mise en marche impossible), une seule alerte de cascade ouverte par catégorie, anti-répétition d'une heure pour les alertes « notification seule ».
-- **Cascade** : personnes ordonnées par rang, notification iPhone critique avec bouton « Acquitter », puis appel vocal après le délai avant appel, puis rang suivant ; un tour, puis un second, puis arrêt noté au journal ; l'alerte reste ouverte jusqu'à son acquittement.
-- **Acquittement** par la touche 1 pendant l'appel, le bouton de la notification, l'arrêt de l'alarme (avec code, ou par une télécommande autorisée ou l'ancienne centrale en rodage) ou l'action `acknowledge` ; un décroché n'acquitte jamais. Notification « Alerte acquittée par X » aux personnes prévenues.
-- **Alerte de contrainte silencieuse** vers les autres personnes : la personne qui a saisi le code est retirée de la cascade, ni sirène, ni secours, ni événement ; elle ne se ferme que par une autre personne, qui démasque alors ses entrées du journal.
+- **Cascade** : personnes ordonnées par rang, notification iPhone critique avec bouton « Acquitter », puis appel vocal après le délai avant appel, puis rang suivant ; un tour, puis un second, puis arrêt noté au journal ; l'alerte reste ouverte jusqu'à son acquittement. Une cascade **sans aucun destinataire** (personne de rang 1 ou plus avec notification ou appel) est inscrite au journal (« Aucune personne dans la cascade ») et signalée par une notification persistante.
+- **Acquittement** par la touche 1 pendant l'appel, le bouton de la notification, l'arrêt de l'alarme (avec code, ou par une télécommande autorisée ou l'ancienne centrale en rodage), l'action `acknowledge` ou le bouton du panneau (alertes visibles seulement : le panneau ne ferme jamais une contrainte) ; un décroché n'acquitte jamais. Notification « Alerte acquittée par X » aux personnes prévenues.
+- **Alerte de contrainte silencieuse** vers les autres personnes : la personne qui a saisi le code est retirée de la cascade, ni sirène, ni secours, ni événement ; elle ne se ferme que par une autre personne, qui démasque alors ses entrées du journal. Saisi pendant une alerte, le code sous contrainte donne à son auteur la même fin d'alerte qu'un arrêt normal, à lui seul. Si l'alerte silencieuse ne peut s'ouvrir, une entrée masquée « Arrêt sous contrainte » la garde au journal.
 - **Service de secours** (`notify` au choix) : copie texte des alertes graves et des alertes de chaîne.
 - **Alerte « mise en marche impossible »** pour un vrai refus venu d'une télécommande ou de l'ancienne centrale.
-- **Persistance** des alertes ouvertes : reprise de la cascade après un redémarrage, échéances passées traitées une fois Home Assistant démarré.
+- **Persistance** des alertes ouvertes : reprise de la cascade après un redémarrage (appels du rang en cours redemandés), échéances passées traitées une fois Home Assistant démarré ; une erreur interne ne cale jamais la cascade, et un rechargement pendant un arrêt ou un code sous contrainte ne perd rien.
 - **Mode rodage** : cascade limitée au premier rang, messages préfixés « [Rodage] ».
 
 ### Ajouté — téléphone
 
-- **Appels d'alerte** par l'app ha-sip-ng (`hassio.addon_stdin`) : un seul appel à la fois, file triée par gravité, webhook propre à chaque appel, menu « Appuyez sur 1 pour acquitter », raccrochage de sécurité et `hangup` au redémarrage.
+- **Appels d'alerte** par l'app ha-sip-ng (`hassio.addon_stdin`) : un seul appel à la fois, file triée par gravité, webhook propre à chaque appel, menu « Appuyez sur 1 pour acquitter », raccrochage de sécurité et `hangup` au redémarrage (« raccrochage impossible » au journal si l'app ne répond pas). Sans téléphone configuré (app, domaine ou webhook vide), les appels sont désactivés : un appel dû est seulement inscrit, sans alerte de chaîne.
 - **Webhook global** de ha-sip-ng repris par l'intégration : un événement d'appel sortant n'y est rattaché à l'appel en cours que si son numéro distant est celui qui a été composé.
-- **Menu vocal sur appel entrant** en lecture seule : 1 état de l'alarme, 5 informations maison (modèle Jinja), 0 raccrocher ; appelant inconnu non décroché.
-- **Surveillance de la chaîne d'alerte** : app ha-sip-ng démarrée, ligne SIP enregistrée ; alerte après 5 min de défaut ou 15 min d'enregistrement illisible, puis « rétablie ».
+- **Menu vocal sur appel entrant** en lecture seule : 1 état de l'alarme, 5 informations maison (modèle Jinja), 0 raccrocher ; appelant inconnu non décroché ; un appel entrant en cours est raccroché au redémarrage.
+- **Surveillance de la chaîne d'alerte** (téléphone configuré) : app ha-sip-ng démarrée, ligne SIP enregistrée ; alerte après 5 min de défaut ou 15 min d'enregistrement illisible, compte gardé si le genre du défaut change, une alerte par défaut, puis « rétablie ».
 
 ### Ajouté — configuration, entités, interface
 
-- Section d'options **Alertes et téléphone** : app, domaine SIP, compte, webhook global, capteur d'enregistrement, service de secours, délais, sonnerie, durées d'appel, message d'informations.
+- Section d'options **Alertes et téléphone** : app, domaine SIP, compte, webhook global, capteur d'enregistrement, service de secours, délais, sonnerie, durée maximale d'un appel d'alerte et d'un appel entrant, message d'informations.
 - Champs **Rang dans la cascade d'appels** et **Canaux d'alerte** (notification, appel) dans la sous-entrée Personne ; rang 0 par défaut (hors cascade).
 - Entités : `sensor` « Alerte en cours », `binary_sensor` « Chaîne d'alerte opérationnelle », `button` « Essai de la chaîne d'alerte ».
 - Actions `acknowledge` et `test_alert_chain` ; événements `alarm_management_alert_opened`, `_alert_acknowledged` et `_alert_closed` (jamais pour une contrainte avant sa fermeture).
-- Panneau : carte **Alerte en cours** (étapes, personnes prévenues, appels et leur issue, acquittement avec code), état de la chaîne, bouton d'essai ; nouveaux types d'entrée du journal (notifications, appels).
+- Panneau : carte **Alerte en cours** (étapes, personnes prévenues, appels et leur issue, acquittement avec code, oublié après 30 s comme le pavé, erreur d'acquittement affichée dans la carte), état de la chaîne, bouton d'essai (« Essai refusé » si un essai est en cours ou si personne n'est joignable) ; nouveaux types d'entrée du journal (notifications, appels).
 
 ### Modifié
 

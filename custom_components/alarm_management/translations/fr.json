@@ -82,7 +82,7 @@
               "delai_suivant": "Délai avant la personne suivante",
               "sonnerie": "Durée de sonnerie",
               "duree_appel": "Durée maximale d'un appel",
-              "duree_entrant": "Fenêtre des appels entrants",
+              "duree_entrant": "Durée maximale d'un appel entrant",
               "informations": "Message d'informations"
             },
             "data_description": {
@@ -96,7 +96,7 @@
               "delai_suivant": "Secondes avant d'appeler la personne suivante ; 0 à 3600.",
               "sonnerie": "Secondes de sonnerie ; 10 à 120.",
               "duree_appel": "Secondes ; 20 à 300.",
-              "duree_entrant": "Secondes pendant lesquelles un appel entrant est accepté après une alerte ; 60 à 1800.",
+              "duree_entrant": "Secondes ; un appel entrant décroché (menu vocal en lecture seule) est raccroché au bout de cette durée si l'appelant n'a pas raccroché ; 60 à 1800.",
               "informations": "Modèle facultatif lu à la personne qui décroche."
             }
           },

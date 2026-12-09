@@ -228,7 +228,9 @@ Chaque personne a un **rang** et des **canaux** (voir [Sous-entrée Personne](#s
 
 Une personne sans service de notification passe directement à l'appel ; une personne sans téléphone n'a que la notification. La cascade fait le tour une fois ; sans acquittement, elle **recommence une fois**, puis s'arrête et l'inscrit au journal (« Cascade terminée sans acquittement »). L'alerte reste ouverte.
 
-Une alerte de cascade ouverte **survit à un redémarrage** de Home Assistant : elle reprend où elle en était, et une échéance passée pendant l'arrêt est exécutée aussitôt. Le minuteur et le rattrapage des échéances attendent la fin du démarrage de Home Assistant. Un appel noté « en cours » reçoit un `hangup` au redémarrage.
+**Personne dans la cascade** : si aucune personne de rang 1 ou plus n'a de notification ni d'appel, l'alerte n'est envoyée à personne. Elle est inscrite au journal (« Aucune personne dans la cascade ») et une **notification persistante** de Home Assistant le signale (pour une contrainte, seulement une entrée masquée du journal).
+
+Une alerte de cascade ouverte **survit à un redémarrage** de Home Assistant : elle reprend où elle en était, et une échéance passée pendant l'arrêt est exécutée aussitôt. Le minuteur et le rattrapage des échéances attendent la fin du démarrage de Home Assistant. Un appel noté « en cours » reçoit un `hangup` au redémarrage ; les appels du rang en cours qui n'avaient pas abouti (en file, ou celui qui vient d'être raccroché) sont **redemandés**.
 
 ### Acquittement
 
@@ -240,15 +242,18 @@ L'acquittement arrête la cascade (notifications et appels à venir, appel en fi
 | Bouton « Acquitter » de la notification | propre à **cette** alerte et à **cette** personne ; un bouton d'une alerte déjà close est ignoré |
 | Arrêt de l'alarme avec un code valide | toute alerte ouverte **sauf contrainte** |
 | Arrêt **sans code** par une télécommande autorisée à arrêter, ou par l'ancienne centrale en rodage | toute alerte ouverte **sauf contrainte** (« arrêtée par Télécommande SC ») |
-| Action `alarm_management.acknowledge` ou bouton du panneau, avec un code | code valide |
+| Action `alarm_management.acknowledge` avec un code | code valide ; ferme aussi la contrainte ouverte par une **autre** personne |
+| Bouton « Acquitter » du panneau, avec un code | code valide ; **alertes visibles seulement** : le panneau ne ferme jamais une contrainte |
 
 **Un décroché n'acquitte jamais** : la messagerie d'un téléphone décroche d'elle-même. Seule la touche 1 compte. Après l'acquittement, une notification « Alerte … acquittée par X » part aux personnes déjà prévenues (et au secours si l'alerte y était allée), et les notifications en attente sont remplacées.
+
+Le panneau est à la vue de tous : son bouton « Acquitter » n'acquitte que les alertes visibles, et un code sous contrainte y répond exactement comme le code normal. Une contrainte ne se ferme que par un geste délibéré d'une autre personne : touche 1, bouton de sa notification, ou action `acknowledge` avec son code.
 
 ### Contrainte et invisibilité
 
 Un code sous contrainte ouvre une alerte **silencieuse** : la personne qui l'a saisi est retirée de la cascade, aucune sirène, aucun envoi au service de secours (il pourrait aboutir sur son téléphone), aucun événement `alarm_management_*`. Elle ne s'acquitte que par une **autre** personne (touche 1, bouton, action avec son propre code) ; l'arrêt de l'alarme ne la ferme pas. Une fois close, ses entrées du journal sont démasquées.
 
-Si le code sous contrainte est saisi alors qu'une alerte est déjà ouverte (un intrus déclenche, puis force un occupant à arrêter), tout se passe sur place comme un arrêt normal : l'alerte apparaît acquittée par cette personne et ses notifications cessent. Mais la cascade **continue en silence** vers les autres personnes, fondue dans l'alerte de contrainte.
+Si le code sous contrainte est saisi alors qu'une alerte est déjà ouverte (un intrus déclenche, puis force un occupant à arrêter), tout se passe sur place comme un arrêt normal : l'alerte apparaît acquittée par cette personne, ses notifications cessent et **elle reçoit la notification « Alerte … acquittée par X »** qui remplace la notification critique, comme après un arrêt normal. Cette fin d'alerte ne part **qu'à elle** (et aux autres auteurs d'une contrainte en cours) : ni aux autres personnes, ni au secours. L'alerte est en effet fondue dans l'alerte de contrainte, dont la cascade part **en silence** vers les autres personnes, du premier rang hors l'auteur.
 
 **Limite à connaître.** L'intégration ne montre jamais une contrainte dans ses événements, ses entités, son panneau ni le journal d'activité de Home Assistant. Mais le **cœur de Home Assistant garde une trace technique des appels de service `notify`** (événement `call_service`, enregistreur) que les alertes utilisent pour prévenir les autres personnes : un administrateur qui irait la chercher pourrait la trouver. Voir aussi [Confidentialité des codes](#confidentialité-des-codes).
 
@@ -261,8 +266,9 @@ Un service `notify.*` au choix (facultatif, de préférence un canal indépendan
 - **App ha-sip-ng démarrée** : lue auprès du Supervisor toutes les minutes.
 - **Ligne enregistrée** : le capteur d'enregistrement choisi dans les options doit valoir `registered` ; `unregistered` ou `failed` sont des défauts ; absent, `unknown` ou `unavailable` est **illisible**. Après un redémarrage de Home Assistant, ce capteur n'existe plus jusqu'au réenregistrement suivant de l'app (jusqu'à 10 min).
 - L'entité **Chaîne d'alerte opérationnelle** vaut `on` si l'app est démarrée et la ligne enregistrée, `off` si l'une est en défaut, et **indisponible** si l'enregistrement est illisible : jamais « opérationnelle » sans preuve.
-- Une **alerte de chaîne** part après 5 min de défaut, ou après **15 min** d'enregistrement illisible, puis « Chaîne d'alerte rétablie » au retour.
+- Une **alerte de chaîne** part après 5 min de défaut, ou après **15 min** d'enregistrement illisible, puis « Chaîne d'alerte rétablie » au retour. Le compte court depuis le début du défaut, même si son genre change (ligne non enregistrée, puis capteur illisible…) : 5 min si un vrai défaut (app arrêtée, ligne non enregistrée) a été lu, 15 min sinon ; **une seule alerte** par période de défaut, puis une seule « rétablie ».
 - Un envoi en échec (service `notify` en erreur, commande ha-sip-ng refusée) est inscrit au journal et ouvre une alerte de chaîne ; il **ne change pas** l'entité, qui ne reflète que l'app et la ligne. Pendant un défaut de chaîne, les appels sont tentés quand même.
+- **Téléphone non configuré** (app, domaine SIP ou webhook vide) : les appels sont **désactivés**, et la chaîne n'est pas surveillée (entité indisponible). Un appel dû est seulement inscrit au journal (« Appel vers X non passé : téléphone non configuré »), **sans alerte de chaîne** ; les notifications partent normalement.
 
 ### Alertes en rodage
 
@@ -288,7 +294,9 @@ L'intégration pilote ha-sip-ng par `hassio.addon_stdin` (`dial`, `answer`, `han
 - Chaque appel reçoit son **webhook propre**, valable pour sa durée. Le webhook global ne sert qu'en complément : un événement d'appel sortant n'y est rattaché à l'appel en cours que si son numéro distant est celui qui a été composé.
 - **Menu** de l'appel : le message de l'alerte, puis « Appuyez sur 1 pour acquitter » ; la touche 1 répond « Alerte acquittée. Au revoir. » et raccroche.
 - **Raccrochage de sécurité** après *sonnerie* + *durée maximale* (30 s + 60 s par défaut), même si aucun événement n'arrive : aucun appel ne reste ouvert indéfiniment.
-- Issue inscrite au journal : acquitté (touche 1), terminé sans touche 1, pas de réponse, échec. Un échec d'appel n'arrête pas la cascade et ouvre une alerte de chaîne. Le journal ne cite jamais un numéro en clair.
+- Issue inscrite au journal : acquitté (touche 1), terminé sans touche 1, pas de réponse, échec. Un échec d'appel d'un téléphone configuré n'arrête pas la cascade et ouvre une alerte de chaîne. Le journal ne cite jamais un numéro en clair.
+- Sans téléphone configuré (app, domaine SIP ou webhook vide), **aucun appel n'est passé** : voir [Surveillance de la chaîne](#surveillance-de-la-chaîne).
+- Au redémarrage, l'appel noté en cours (d'alerte ou entrant) reçoit un `hangup` ; le journal dit « raccroché » si la commande est passée, « raccrochage impossible » sinon.
 
 ### Appel entrant et menu vocal
 
@@ -359,7 +367,7 @@ Une mise en marche est refusée si un capteur surveillé est ouvert, sauf s'il a
 
 Un code sous contrainte est un second code, personnel, à taper sous la menace. Pour la personne qui le tape, **il se comporte exactement comme un arrêt normal** : la sirène est coupée, l'état passe à `disarmed`, rien de différent n'apparaît au clavier, dans le panneau, dans les entités, ni parmi les événements. Il arrête même une personne qui n'a que le droit de marche.
 
-En coulisses, la centrale inscrit une entrée **masquée** au journal (« Arrêt sous contrainte », avec une clé d'alerte unique). Cette entrée n'est visible nulle part : ni dans le panneau, ni dans les entités, ni sur le bus d'événements, ni dans le journal d'activité de Home Assistant. Depuis la 0.2.0, ce code ouvre aussi une **alerte de contrainte silencieuse** vers les autres personnes de la cascade : voir [Contrainte et invisibilité](#contrainte-et-invisibilité). Le code sous contrainte doit différer du code de la personne et de tous les autres codes.
+En coulisses, ce code ouvre une **alerte de contrainte silencieuse** vers les autres personnes de la cascade (voir [Contrainte et invisibilité](#contrainte-et-invisibilité)), dont les entrées du journal sont **masquées** sous une clé d'alerte unique jusqu'à sa fermeture. Si cette alerte ne pouvait pas s'ouvrir (erreur interne), une entrée masquée « Arrêt sous contrainte » la remplace, comme en 0.1.1 : la trace n'est jamais perdue. Ces entrées ne sont visibles nulle part : ni dans le panneau, ni dans les entités, ni sur le bus d'événements, ni dans le journal d'activité de Home Assistant. Le code sous contrainte doit différer du code de la personne et de tous les autres codes.
 
 ### Clavier et télécommandes
 
@@ -430,7 +438,7 @@ Les identifiants d'entité dépendent de la langue de Home Assistant à la créa
 | `alarm_management.disarm` | `code` (obligatoire) | Arrête. |
 | `alarm_management.skip_delay` | aucun | Termine tout de suite le délai de sortie en cours (pas le délai d'entrée). Refusé tant qu'une porte « marche à la fermeture » ou un capteur à délai de sortie est ouvert : le délai continue. |
 | `alarm_management.test_siren` | aucun | Essai de sirène de 2 secondes ; refusé pendant une vraie sirène. |
-| `alarm_management.acknowledge` | `code` (obligatoire) | Acquitte les alertes ouvertes que la personne du code peut acquitter. |
+| `alarm_management.acknowledge` | `code` (obligatoire) | Acquitte les alertes ouvertes que la personne du code peut acquitter (y compris la contrainte ouverte par une autre personne ; le panneau, lui, ne ferme jamais une contrainte). |
 | `alarm_management.test_alert_chain` | `personne` (facultatif) | Essai de la chaîne d'alerte, vers la personne indiquée ou le premier rang. |
 
 Les actions `arm` et `disarm` lèvent une erreur explicite en cas de refus (code erroné, source bloquée, capteurs ouverts avec leur liste, mode inactif, droit d'arrêt absent…). Les actions standard du panneau `alarm_control_panel.*` passent par la même vérification. Appelées par un utilisateur, les actions `alarm_management.*` (`arm`, `disarm`, `skip_delay`, `test_siren`) demandent le **droit de contrôle** sur l'entité du panneau d'alarme (un administrateur l'a toujours) ; une automatisation ou un script sans utilisateur passe.
@@ -484,7 +492,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
         - zha_event
   ```
 
-- **Code dans une action ou le panneau** : le code passé à `alarm_management.arm` / `disarm` (et aux actions du panneau d'alarme) circule dans l'événement `call_service` et dans les traces d'automatisation, comme pour le panneau d'alarme natif de Home Assistant. Si vous le souhaitez, excluez aussi `call_service` du recorder, et **ne mettez jamais de code en clair dans une automatisation**.
+- **Code dans une action ou le panneau** : le code passé à `alarm_management.arm` / `disarm` / `acknowledge` (et aux actions du panneau d'alarme) circule dans l'événement `call_service` et dans les traces d'automatisation, comme pour le panneau d'alarme natif de Home Assistant. Si vous le souhaitez, excluez aussi `call_service` du recorder, et **ne mettez jamais de code en clair dans une automatisation**.
 - **Journal de débogage** : si vous activez le niveau `debug` pour `homeassistant.components.websocket_api`, Home Assistant écrit chaque message reçu en entier dans son journal, **code du panneau compris**. Ne laissez pas ce niveau actif.
 - **Appels de service `notify`** : les notifications d'alerte, y compris celles d'une contrainte vers les autres personnes, passent par des appels de service que Home Assistant trace lui-même (événement `call_service`, enregistreur). Ils ne se voient ni dans le journal d'activité ni dans le panneau, mais un administrateur peut les retrouver. Voir [Contrainte et invisibilité](#contrainte-et-invisibilité).
 - Le **code maître ZHA** d'un clavier est conservé en clair dans l'entrée (c'est celui de ZHA, pas un code de personne).
