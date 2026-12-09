@@ -84,7 +84,7 @@ Les commandes et réponses ne contiennent aucun code ni secret. Le schéma des l
 
 ### Carte du panneau
 
-Une carte **« Informations (touche 5) »**, visible seulement pour un administrateur (`_estAdmin()`), placée avant le Journal.
+Une carte **« Informations (touche 5) »**, visible seulement pour un administrateur (`_estAdmin()`), placée après le Journal : hors de la zone que le panneau redessine à chaque changement d'état, pour ne pas perdre la saisie.
 
 - **Repliée** : le texte qui serait lu maintenant, et un bouton **Modifier**.
 - **Ouverte** : un choix **Lignes / Expert**, l'éditeur du mode choisi, l'**aperçu** en dessous, et les boutons **Enregistrer** et **Annuler**.
