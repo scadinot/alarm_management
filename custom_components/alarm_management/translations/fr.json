@@ -408,11 +408,17 @@
     "sensor": {
       "dernier_evenement": {
         "name": "Dernier événement"
+      },
+      "alerte_en_cours": {
+        "name": "Alerte en cours"
       }
     },
     "button": {
       "essai_sirene": {
         "name": "Essai de sirène"
+      },
+      "essai_chaine": {
+        "name": "Essai de la chaîne d'alerte"
       }
     }
   },

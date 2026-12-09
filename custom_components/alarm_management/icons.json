@@ -6,10 +6,12 @@
       "prete_armed_vacation": {"default": "mdi:shield-airplane-outline"}
     },
     "sensor": {
-      "dernier_evenement": {"default": "mdi:history"}
+      "dernier_evenement": {"default": "mdi:history"},
+      "alerte_en_cours": {"default": "mdi:bell-alert"}
     },
     "button": {
-      "essai_sirene": {"default": "mdi:bullhorn"}
+      "essai_sirene": {"default": "mdi:bullhorn"},
+      "essai_chaine": {"default": "mdi:bell-ring"}
     }
   },
   "services": {

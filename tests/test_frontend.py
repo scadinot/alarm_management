@@ -94,3 +94,13 @@ def test_fichier_js_present():
     texte = JS.read_text(encoding="utf-8")
     assert 'customElements.define("alarm-management-panel"' in texte
     assert "'use strict'" in texte
+
+
+def test_panneau_carte_alerte():
+    js = JS.read_text(encoding="utf-8")
+    assert "titre-alerte" in js
+    assert "notification:" in js and "appel:" in js
+    assert "alarm_management/acquitter" in js and "alarm_management/essai_chaine" in js
+    assert 'type="password"' in js
+    for libelle in ("opérationnelle", "en défaut", "non vérifiable"):
+        assert libelle in js
