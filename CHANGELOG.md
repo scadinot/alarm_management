@@ -6,6 +6,21 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.2] — 2026-12-09
+
+Le message d'informations de la touche 5 s'écrit dans le panneau. Les SMS OVH passent en 0.2.3.
+
+### Ajouté
+
+- **Éditeur du message d'informations** : carte « Informations (touche 5) » dans le panneau Alarme (administrateurs), sous le journal. Fermée, elle montre le texte qui serait lu maintenant. Ouverte, elle propose un mode **Lignes** (entité, attribut facultatif, décimales de 0 à 3, phrase avec `{valeur}`, phrase « Si inconnu », cas « si la valeur contient… ») et un mode **Expert**, avec un aperçu en direct calculé par le même code que le téléphone. L'enregistrement recharge l'intégration.
+- Règles du texte : nombres arrondis et écrits avec une virgule, « contient » sans casse (le premier cas l'emporte), ligne omise si la valeur est inconnue et la phrase « Si inconnu » vide, phrases jamais passées au moteur de modèles. Limites : 12 lignes, 300 caractères par texte, 6 cas par ligne, 6 textes par cas.
+
+### Modifié
+
+- Le modèle Jinja des options devient le **message d'informations (mode expert)** : il n'est lu qu'en mode expert. Le mode et les lignes ne se règlent que dans le panneau.
+- **Migration 1.3** : une installation dont le message Jinja n'est pas vide passe en mode expert, et son message est donc lu sans changement ; sinon elle passe en mode lignes, sans ligne.
+- Les SMS OVH passent de la 0.2.2 à la 0.2.3.
+
 ## [0.2.1] — 2026-12-09
 
 Les réglages de l'alarme passent en menu de pages. Les SMS OVH, annoncés en 0.2.1, passent en 0.2.2.
