@@ -13,7 +13,8 @@ from homeassistant.helpers import entity_registry as er
 
 from custom_components.alarm_management.const import DOMAIN
 from custom_components.alarm_management.machine import Etat
-from test_alerteur import declencher, preparer
+from custom_components.alarm_management.codes import hacher
+from test_alerteur import contact, declencher, preparer
 from test_centrale import (
     CODE_A,
     CODE_B,
@@ -321,6 +322,53 @@ async def test_acknowledge_contrainte_sans_alerte_comme_code_normal(hass, freeze
     assert erreur.value.translation_key == "rien_a_acquitter"
     await hass.async_block_till_done()
     assert "Alerte silencieuse" in services["mobile_app_b"][-1].data["message"]
+
+
+CODE_C = "26481937"
+CONTRAINTE_C = "64193728"
+
+
+async def preparer_contrainte_de_a(hass, freezer):
+    """A a ouvert une contrainte (aucune autre alerte) ; C a ses deux codes."""
+    entree, services = await preparer(
+        hass,
+        freezer,
+        contact(
+            "c",
+            "C",
+            rang=2,
+            notify=None,
+            code=hacher(CODE_C),
+            contrainte=hacher(CONTRAINTE_C),
+        ),
+    )
+    centrale = entree.runtime_data
+    assert await centrale.async_acquitter(CONTRAINTE_A, "test") is False
+    assert len(centrale._alerteur.ouvertes(publiques=False)) == 1
+    return centrale
+
+
+@pytest.mark.parametrize("code", [CODE_C, CONTRAINTE_C])
+async def test_acknowledge_contrainte_d_un_autre_codes_indiscernables(hass, freezer, code):
+    """Seule une contrainte de A est ouverte : le code normal de C l'acquitte,
+    son code sous contrainte répond pareil (aucune exception) sans l'acquitter."""
+    centrale = await preparer_contrainte_de_a(hass, freezer)
+    await action(hass, "acknowledge", code=code)  # aucune exception dans les deux cas
+    ouvertes = centrale._alerteur.ouvertes(publiques=False)
+    if code == CODE_C:
+        assert ouvertes == []
+    else:
+        # La contrainte reste ouverte, en silence, C parmi ses auteurs.
+        assert [o["categorie"] for o in ouvertes] == ["contrainte"]
+        assert centrale.etat_public()["alertes"] == []
+
+
+@pytest.mark.parametrize("code", [CODE_C, CONTRAINTE_C])
+async def test_panneau_contrainte_d_un_autre_codes_indiscernables(hass, freezer, code):
+    """Depuis le panneau (ruling 11), ni l'un ni l'autre code n'acquitte la
+    contrainte de A : même réponse."""
+    centrale = await preparer_contrainte_de_a(hass, freezer)
+    assert await centrale.async_acquitter(code, "panneau", publiques=True) is False
 
 
 async def test_test_alert_chain_premier_rang(hass, freezer):

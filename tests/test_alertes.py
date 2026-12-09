@@ -410,6 +410,22 @@ def test_issue_acquitte_apres_fermeture_ignoree():
     assert al.issue_appel(cle, "a", "acquitte", 131.0) == []
 
 
+def test_acquittables_sans_rien_changer():
+    """Ce qu'un code de la personne acquitterait : jamais une contrainte dont
+    elle est l'auteur, aucune contrainte en public ; rien n'est fermé."""
+    al = fabrique()
+    al.contrainte(0.0, contact="a", par="Anne", texte="t")
+    (cle,) = [o["cle"] for o in al.ouvertes(publiques=False)]
+    assert al.acquittables("a") == []
+    assert al.acquittables("b") == [cle]
+    assert al.acquittables("b", publiques=True) == []
+    al.ouvrir(Categorie.INTRUSION, "x", 10.0)
+    (intrusion,) = [o["cle"] for o in al.ouvertes()]
+    assert al.acquittables("a") == [intrusion]
+    assert sorted(al.acquittables("b")) == sorted([cle, intrusion])
+    assert len(al.ouvertes(publiques=False)) == 2
+
+
 def test_issue_contrainte_masquee():
     al = fabrique()
     al.contrainte(0.0, contact="a", par="Anne", texte="t")

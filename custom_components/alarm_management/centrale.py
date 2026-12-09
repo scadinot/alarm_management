@@ -513,8 +513,10 @@ class Centrale:
         ``publiques`` (panneau, ruling 11) : jamais une contrainte, que seuls
         l'action ``acknowledge``, la touche 1 et le bouton ferment.
 
-        Le code sous contrainte rend ce que rendrait le code normal (vrai si une
-        alerte visible était ouverte) et ouvre l'alerte silencieuse."""
+        Le code sous contrainte rend exactement ce que rendrait le code normal de
+        la même personne (vrai si celui-ci aurait acquitté une alerte, une
+        contrainte d'un autre comprise hors ``publiques``), sans rien acquitter,
+        et ouvre l'alerte silencieuse : les deux codes restent indiscernables."""
         async with self._section():
             self.dernier_refus = None
             if self._arretee:
@@ -528,11 +530,14 @@ class Centrale:
             personne = resultat.personne
             assert personne is not None
             if resultat.contrainte:
-                visibles = self._alertes_sures(
-                    lambda: bool(self._alerteur.ouvertes()), defaut=False
+                # Calculé avant d'ouvrir la contrainte (dont la personne devient
+                # auteur), comme le code normal l'aurait vu.
+                acquitterait = self._alertes_sures(
+                    lambda: self._alerteur.acquitterait(personne, publiques=publiques),
+                    defaut=False,
                 )
                 self._contrainte(personne, Moyen.CODE)
-                return visibles
+                return bool(acquitterait)
             return self._alertes_sures(
                 lambda: self._alerteur.acquitter_par(personne, publiques=publiques),
                 defaut=False,

@@ -588,6 +588,17 @@ class Alertes:
             return []
         return self._fermer(alerte, maintenant, par=par, moyen=moyen, fin=True)
 
+    def acquittables(self, contact: str | None, *, publiques: bool = False) -> list[str]:
+        """Clés des alertes ouvertes qu'un code de ``contact`` acquitterait (même
+        règle que ``acquitter`` : jamais une contrainte dont il est l'auteur ;
+        ``publiques`` exclut toute contrainte). Ne change rien."""
+        return [
+            a.cle
+            for a in self._alertes.values()
+            if a.categorie is not Categorie.CONTRAINTE
+            or (not publiques and (contact is None or contact not in a.auteurs))
+        ]
+
     def arret(self, maintenant: float, *, par: str) -> list[EffetAlerte]:
         """Arrêt de l'alarme : acquitte toutes les alertes ouvertes sauf la
         contrainte."""

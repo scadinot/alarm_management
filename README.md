@@ -247,7 +247,7 @@ L'acquittement arrête la cascade (notifications et appels à venir, appel en fi
 
 **Un décroché n'acquitte jamais** : la messagerie d'un téléphone décroche d'elle-même. Seule la touche 1 compte. Après l'acquittement, une notification « Alerte … acquittée par X » part aux personnes déjà prévenues (et au secours si l'alerte y était allée), et les notifications en attente sont remplacées.
 
-Le panneau est à la vue de tous : son bouton « Acquitter » n'acquitte que les alertes visibles, et un code sous contrainte y répond exactement comme le code normal. Une contrainte ne se ferme que par un geste délibéré d'une autre personne : touche 1, bouton de sa notification, ou action `acknowledge` avec son code.
+Le panneau est à la vue de tous : son bouton « Acquitter » n'acquitte que les alertes visibles, et un code sous contrainte y répond exactement comme le code normal. Avec l'action `acknowledge`, il rend aussi la même réponse que le code normal de la même personne, y compris quand seule la contrainte d'une autre personne est ouverte (le code normal l'acquitterait) ; il ne l'acquitte pas, elle reste ouverte en silence. Une contrainte ne se ferme que par un geste délibéré d'une autre personne : touche 1, bouton de sa notification, ou action `acknowledge` avec son code.
 
 ### Contrainte et invisibilité
 

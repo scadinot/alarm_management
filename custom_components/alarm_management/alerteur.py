@@ -438,6 +438,11 @@ class Alerteur:
         self._executer(action)
         return acquittees
 
+    def acquitterait(self, personne: Personne, *, publiques: bool = False) -> bool:
+        """Le code normal de ``personne`` acquitterait-il une alerte maintenant ?
+        Ne change rien (réponse du code sous contrainte)."""
+        return bool(self._alertes.acquittables(personne.ident, publiques=publiques))
+
     @callback
     def touche(self, cle: str, contact: str) -> None:
         """Touche 1 pendant un appel d'alerte (Tâche 6)."""
