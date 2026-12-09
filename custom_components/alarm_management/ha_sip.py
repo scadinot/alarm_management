@@ -1,0 +1,421 @@
+"""Appels d'alerte par l'app ha-sip-ng (spec § 6, § 11).
+
+Les commandes partent par ``hassio.addon_stdin`` (``dial``, ``hangup``), en
+tâches suivies de l'entrée et dans l'ordre d'envoi (un ``hangup`` précède
+toujours l'appel suivant, qui peut viser le même numéro). Un seul appel à la
+fois (ha-sip-ng ignore un ``dial`` vers un numéro déjà en appel) : les autres
+attendent dans une file triée par priorité de l'alerte puis par ordre
+d'arrivée.
+
+Chaque appel reçoit son webhook (``webhook_to_call``), enregistré pour sa
+durée ; ses événements arrivent aussi sur le webhook global (configuration,
+``call_direction == "outgoing"``), routés vers l'appel en cours. L'appel est
+lié à l'``internal_id`` de son premier événement ; chaque événement
+(``internal_id``, nom, touche) n'est traité qu'une fois et ceux d'un appel
+terminé sont ignorés.
+
+Issues rendues à l'Alerteur : touche 1 → ``sur_touche`` puis ``acquitte`` ;
+``ring_timeout`` → ``sans_reponse`` ; ``call_disconnected`` sans touche 1 →
+``sans_touche`` ; commande refusée ou app non configurée → ``echec``.
+Raccrochage de sécurité à *sonnerie* + *durée maximale* (le ``timeout`` du
+menu ne se déclenche jamais avec ``repeat_message``) : ``sans_touche`` si
+l'appel a été décroché, ``sans_reponse`` sinon. Aucun rappel n'est fait
+pendant ``appeler`` ou ``annuler`` (l'Alerteur est alors en plein lot
+d'effets). Le journal ne cite jamais un numéro en clair.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+from uuid import uuid4
+
+from aiohttp.web import Request
+
+from homeassistant.components import webhook
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
+
+from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+PREFIXE_WEBHOOK = f"{DOMAIN}_appel_"
+EVENEMENTS_APPEL = ("ring_timeout", "call_established", "dtmf_digit", "call_disconnected")
+TOUCHE_ACQUITTER = "1"
+MENU_TIMEOUT = 60
+MESSAGE_ACQUITTE = "Alerte acquittée. Au revoir."
+# Mémoire des appels terminés (leurs doublons tardifs sur le webhook global).
+MEMOIRE = 200
+
+
+def _identifiant(donnees: Mapping[str, Any]) -> Any:
+    """Identifiant d'appel d'un événement : ``internal_id``, à défaut ``call_id``."""
+    ident = donnees.get("internal_id")
+    if ident is None:
+        ident = donnees.get("call_id")
+    return ident if isinstance(ident, str | int) and not isinstance(ident, bool) else None
+
+
+def masquer(numero: str) -> str:
+    """Numéro masqué sauf ses 2 derniers chiffres (``••••••••01``)."""
+    return "•" * max(len(numero) - 2, 0) + numero[-2:]
+
+
+@dataclass(eq=False)
+class _Appel:
+    cle: str
+    contact: str
+    numero: str
+    message: str
+    priorite: int
+    ordre: int
+    webhook: str | None = None
+    internal_id: Any = None
+    decroche: bool = False
+    acquitte: bool = False
+    issue: bool = False  # issue rendue à l'Alerteur
+    vus: set[tuple[Any, Any, Any]] = field(default_factory=set)  # événements traités
+
+
+class TelephoneSip:
+    """Appels sortants d'alerte (et, plus tard, entrants) par ha-sip-ng."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        *,
+        slug: str,
+        domaine: str,
+        compte: int,
+        webhook_global: str,
+        sonnerie: int,
+        duree_max: int,
+        duree_entrant: int,
+        sur_touche: Callable[[str, str], None],
+        sur_issue: Callable[[str, str, str], None],
+        journaliser: Callable[[str, str], None],
+        sur_changement: Callable[[], None] | None = None,
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._slug = slug
+        self._domaine = domaine
+        self._compte = compte
+        self._webhook_global = webhook_global
+        self._sonnerie = sonnerie
+        self._duree_max = duree_max
+        self.duree_entrant = duree_entrant  # appels entrants (Tâche 7)
+        self._sur_touche = sur_touche
+        self._sur_issue = sur_issue
+        self._journaliser = journaliser
+        self._sur_changement = sur_changement
+        self._file: list[_Appel] = []
+        self._en_cours: _Appel | None = None
+        self._ordre = 0
+        self._securite: CALLBACK_TYPE | None = None
+        self._webhooks: set[str] = set()
+        self._termines: deque[Any] = deque(maxlen=MEMOIRE)
+        # Les commandes partent une à une, dans l'ordre.
+        self._verrou = asyncio.Lock()
+        self._demarre = False
+        self._arrete = False
+
+    # ------------------------------------------------------ démarrage, arrêt
+
+    async def async_demarrer(self, appel_en_cours: Mapping[str, Any] | None) -> None:
+        """Webhook global ; un appel noté en cours avant l'arrêt est raccroché
+        (la ligne est libre) ; puis la file part."""
+        if self._webhook_global:
+            self._enregistrer(self._webhook_global, "ha-sip-ng", self._async_webhook_global)
+        if isinstance(appel_en_cours, Mapping):
+            numero = appel_en_cours.get("numero")
+            cle = appel_en_cours.get("cle")
+            if isinstance(numero, str) and numero:
+                await self._async_commande(self._commande("hangup", numero))
+                if isinstance(cle, str) and cle:
+                    self._journaliser(
+                        f"Appel interrompu par le redémarrage, raccroché ({masquer(numero)})",
+                        cle,
+                    )
+        self._demarre = True
+        self._suivant()
+
+    async def async_arreter(self) -> None:
+        """Webhooks désenregistrés, minuterie annulée ; l'appel en cours reste
+        dans l'instantané (raccroché au prochain démarrage)."""
+        self._arrete = True
+        self._annuler_securite()
+        for ident in self._webhooks:
+            webhook.async_unregister(self._hass, ident)
+        self._webhooks.clear()
+
+    # ------------------------------------------------------------- lecture
+
+    @property
+    def occupe(self) -> bool:
+        return self._en_cours is not None
+
+    def instantane(self) -> dict[str, str] | None:
+        appel = self._en_cours
+        if appel is None:
+            return None
+        return {"numero": appel.numero, "cle": appel.cle, "contact": appel.contact}
+
+    # ------------------------------------------------------------- file
+
+    @callback
+    def appeler(self, cle: str, contact: str, numero: str, message: str, priorite: int) -> None:
+        if self._arrete:
+            return
+        self._ordre += 1
+        self._file.append(_Appel(cle, contact, numero, message, priorite, self._ordre))
+        self._file.sort(key=lambda a: (a.priorite, a.ordre))
+        self._suivant()
+
+    @callback
+    def annuler(self, cle: str, contact: str | None = None) -> None:
+        """Retire de la file les appels de l'alerte (d'un contact, ou de tous) ;
+        l'appel en cours est raccroché, sauf s'il vient d'acquitter (son au
+        revoir n'est pas coupé). Aucune issue rendue."""
+
+        def vise(appel: _Appel) -> bool:
+            return appel.cle == cle and (contact is None or appel.contact == contact)
+
+        self._file = [a for a in self._file if not vise(a)]
+        appel = self._en_cours
+        if appel is not None and vise(appel) and not appel.acquitte and not self._arrete:
+            self._journaliser(f"Appel vers {masquer(appel.numero)} raccroché : annulé", cle)
+            self._raccrocher(appel)
+
+    def _suivant(self) -> None:
+        """Compose l'appel suivant si la ligne est libre."""
+        if not self._demarre or self._arrete or self._en_cours is not None or not self._file:
+            return
+        appel = self._file.pop(0)
+        self._en_cours = appel
+        if self._slug:
+            appel.webhook = f"{PREFIXE_WEBHOOK}{uuid4().hex}"
+            self._enregistrer(appel.webhook, "Appel d'alerte", self._async_webhook_appel)
+            self._securite = async_call_later(
+                self._hass, self._sonnerie + self._duree_max, self._raccrochage_securite
+            )
+        self._entry.async_create_task(
+            self._hass, self._async_composer(appel), f"{DOMAIN} appel", eager_start=False
+        )
+        self._changement()
+
+    def _liberer(self, appel: _Appel) -> None:
+        """Ligne libre : webhook de l'appel retiré, appel suivant."""
+        self._annuler_securite()
+        if appel.webhook is not None:
+            webhook.async_unregister(self._hass, appel.webhook)
+            self._webhooks.discard(appel.webhook)
+        if appel.internal_id is not None:
+            self._termines.append(appel.internal_id)
+        if self._en_cours is appel:
+            self._en_cours = None
+        self._suivant()
+        self._changement()
+
+    def _raccrocher(self, appel: _Appel) -> None:
+        """``hangup`` (envoyé avant toute commande suivante), ligne libérée."""
+        self._entry.async_create_task(
+            self._hass,
+            self._async_commande(self._commande("hangup", appel.numero)),
+            f"{DOMAIN} raccrochage",
+            eager_start=False,
+        )
+        self._liberer(appel)
+
+    def _issue(self, appel: _Appel, issue: str) -> None:
+        """Une seule issue par appel, rendue après la libération de la ligne."""
+        if appel.issue:
+            return
+        appel.issue = True
+        self._sur_issue(appel.cle, appel.contact, issue)
+
+    # ------------------------------------------------------------ commandes
+
+    def _sip(self, numero: str) -> str:
+        return f"sip:{numero}@{self._domaine}"
+
+    def _commande(self, commande: str, numero: str) -> dict[str, Any]:
+        return {"addon": self._slug, "input": {"command": commande, "number": self._sip(numero)}}
+
+    def _dial(self, appel: _Appel) -> dict[str, Any]:
+        donnees = self._commande("dial", appel.numero)
+        donnees["input"].update(
+            {
+                "ring_timeout": self._sonnerie,
+                "sip_account": self._compte,
+                "webhook_to_call": {nom: appel.webhook for nom in EVENEMENTS_APPEL},
+                "menu": {
+                    "id": "alerte",
+                    "message": appel.message,
+                    "language": "fr-FR",
+                    "timeout": MENU_TIMEOUT,
+                    "post_action": "repeat_message",
+                    "choices": {
+                        TOUCHE_ACQUITTER: {
+                            "id": "acquitte",
+                            "message": MESSAGE_ACQUITTE,
+                            "post_action": "hangup",
+                        }
+                    },
+                },
+            }
+        )
+        return donnees
+
+    async def _async_commande(self, donnees: dict[str, Any]) -> bool:
+        """Envoi à l'app (dans l'ordre) ; faux si l'app n'est pas configurée
+        ou si le service est absent ou en erreur. La trace ne cite ni le
+        numéro ni l'alerte."""
+        if not self._slug:
+            _LOGGER.warning("Appel d'alerte impossible : app ha-sip-ng non configurée")
+            return False
+        async with self._verrou:
+            try:
+                await self._hass.services.async_call(
+                    "hassio", "addon_stdin", donnees, blocking=True
+                )
+            except Exception as err:  # noqa: BLE001 - service absent ou en erreur
+                _LOGGER.warning(
+                    "Commande %s à ha-sip-ng en échec (%s)",
+                    donnees["input"]["command"],
+                    type(err).__name__,
+                )
+                return False
+        return True
+
+    async def _async_composer(self, appel: _Appel) -> None:
+        if await self._async_commande(self._dial(appel)):
+            return
+        if self._arrete or self._en_cours is not appel:
+            return
+        self._liberer(appel)
+        self._issue(appel, "echec")
+
+    # ------------------------------------------------------------ minuterie
+
+    @callback
+    def _raccrochage_securite(self, _instant: datetime) -> None:
+        self._securite = None
+        appel = self._en_cours
+        if appel is None or self._arrete:
+            return
+        self._journaliser(
+            f"Raccrochage de sécurité de l'appel vers {masquer(appel.numero)}", appel.cle
+        )
+        self._raccrocher(appel)
+        self._issue(appel, "sans_touche" if appel.decroche else "sans_reponse")
+
+    def _annuler_securite(self) -> None:
+        if self._securite is not None:
+            self._securite()
+            self._securite = None
+
+    # ------------------------------------------------------------ webhooks
+
+    def _enregistrer(self, ident: str, nom: str, gestionnaire: Any) -> None:
+        try:
+            webhook.async_register(
+                self._hass,
+                DOMAIN,
+                nom,
+                ident,
+                gestionnaire,
+                local_only=True,
+                allowed_methods=["POST"],
+            )
+        except ValueError:
+            _LOGGER.error("Webhook déjà utilisé par ailleurs : %s", nom)
+            return
+        self._webhooks.add(ident)
+
+    @staticmethod
+    async def _async_lire(request: Request) -> dict[str, Any] | None:
+        try:
+            donnees = await request.json()
+        except ValueError:
+            return None
+        return donnees if isinstance(donnees, dict) else None
+
+    async def _async_webhook_appel(
+        self, _hass: HomeAssistant, ident: str, request: Request
+    ) -> None:
+        """Webhook d'un appel : tout ce qu'il reçoit appartient à cet appel."""
+        donnees = await self._async_lire(request)
+        appel = self._en_cours
+        if donnees is None or appel is None or appel.webhook != ident or self._arrete:
+            return
+        if (ident_appel := _identifiant(donnees)) is not None:
+            appel.internal_id = ident_appel  # ce webhook fait foi
+        self._traiter(appel, donnees)
+
+    async def _async_webhook_global(
+        self, _hass: HomeAssistant, _ident: str, request: Request
+    ) -> None:
+        """Webhook global : appels sortants routés vers l'appel en cours ;
+        appels entrants pour la Tâche 7."""
+        donnees = await self._async_lire(request)
+        if donnees is None or self._arrete:
+            return
+        direction = donnees.get("call_direction")
+        if direction == "outgoing":
+            appel = self._en_cours
+            ident = _identifiant(donnees)
+            if appel is None or ident is None:
+                return  # sans identifiant, rien ne le rattache à l'appel en cours
+            if appel.internal_id is None:
+                if ident in self._termines:
+                    return  # doublon tardif d'un appel terminé
+                appel.internal_id = ident  # premier événement de l'appel
+            elif appel.internal_id != ident:
+                return  # un autre appel
+            self._traiter(appel, donnees)
+        elif direction == "incoming":
+            self._evenement_entrant(donnees)
+
+    def _evenement_entrant(self, donnees: dict[str, Any]) -> None:
+        """Appel entrant (menu en lecture seule, Tâche 7) : rien encore."""
+
+    # ----------------------------------------------------------- événements
+
+    def _traiter(self, appel: _Appel, donnees: dict[str, Any]) -> None:
+        """Événement de l'appel en cours, traité une seule fois (le même arrive
+        sur son webhook et sur le global, ou réessayé par ha-sip-ng)."""
+        nom = donnees.get("event")
+        touche = donnees.get("digit")
+        cle_evenement = (_identifiant(donnees), nom, touche)
+        if cle_evenement in appel.vus:
+            return
+        appel.vus.add(cle_evenement)
+        match nom:
+            case "call_established":
+                appel.decroche = True
+            case "dtmf_digit":
+                appel.decroche = True
+                if str(touche) == TOUCHE_ACQUITTER and not appel.acquitte:
+                    # Noté avant le rappel : l'acquittement annule les appels
+                    # de l'alerte, sans couper ce message d'au revoir.
+                    appel.acquitte = True
+                    self._sur_touche(appel.cle, appel.contact)
+                    self._issue(appel, "acquitte")
+            case "ring_timeout":
+                self._liberer(appel)
+                self._issue(appel, "sans_reponse")
+            case "call_disconnected":
+                self._liberer(appel)
+                self._issue(appel, "sans_touche")
+
+    def _changement(self) -> None:
+        if self._sur_changement is not None:
+            self._sur_changement()

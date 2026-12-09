@@ -1,0 +1,796 @@
+"""Tests des appels d'alerte par ha-sip-ng (``ha_sip.py``) : commandes
+``hassio.addon_stdin`` capturées, webhooks alimentés comme par ha-sip-ng,
+file d'appels, priorité, corrélation, raccrochage de sécurité, redémarrage,
+et branchement sur l'Alerteur. Aucun vrai appel."""
+from __future__ import annotations
+
+import re
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+    async_mock_service,
+)
+
+from custom_components.alarm_management.const import DOMAIN
+from custom_components.alarm_management.ha_sip import TelephoneSip
+from test_alerteur import contact, declencher, heure
+from test_centrale import (
+    BAIE,
+    CONTRAINTE_A,
+    EMPREINTE_A,
+    EMPREINTE_CONTRAINTE_A,
+    avancer,
+    capteur,
+    installer,
+    stabiliser,
+)
+
+SLUG = "abcd1234_ha-sip"
+DOMAINE = "sip.example.net"
+GLOBAL = "ha_sip_global"
+NUMERO_A = "0033600000001"
+NUMERO_B = "0033600000002"
+NUMERO_C = "0033600000003"
+IDENTIFIANT = re.compile(r"alarm_management_appel_[0-9a-f]{32}")
+CLES_WEBHOOK = ("ring_timeout", "call_established", "dtmf_digit", "call_disconnected")
+CREES: list[TelephoneSip] = []
+
+
+# --- Outils ---------------------------------------------------------------------
+
+
+class Rappels:
+    """Ce que le téléphone rend à l'Alerteur, dans l'ordre."""
+
+    def __init__(self) -> None:
+        self.ordre: list[tuple] = []
+        self.journal: list[tuple[str, str]] = []
+
+    def touche(self, cle: str, contact_: str) -> None:
+        self.ordre.append(("touche", cle, contact_))
+
+    def issue(self, cle: str, contact_: str, issue: str) -> None:
+        self.ordre.append(("issue", cle, contact_, issue))
+
+    def journaliser(self, message: str, cle: str) -> None:
+        self.journal.append((message, cle))
+
+    @property
+    def touches(self) -> list[tuple]:
+        return [o[1:] for o in self.ordre if o[0] == "touche"]
+
+    @property
+    def issues(self) -> list[tuple]:
+        return [o[1:] for o in self.ordre if o[0] == "issue"]
+
+
+@pytest.fixture(autouse=True)
+async def arreter_a_la_fin(hass: HomeAssistant):
+    """Arrête les téléphones créés (et décharge les entrées) : aucune minuterie ne reste."""
+    yield
+    while CREES:
+        await CREES.pop().async_arreter()
+    for entree in hass.config_entries.async_entries(DOMAIN):
+        if entree.state is ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+
+
+@pytest.fixture
+async def stdin(hass: HomeAssistant) -> list[ServiceCall]:
+    """Service ``hassio.addon_stdin`` simulé (et webhooks chargés)."""
+    assert await async_setup_component(hass, "webhook", {})
+    return async_mock_service(hass, "hassio", "addon_stdin")
+
+
+@pytest.fixture
+def rappels() -> Rappels:
+    return Rappels()
+
+
+@pytest.fixture
+async def client(hass, hass_client_no_auth):
+    assert await async_setup_component(hass, "webhook", {})
+    return await hass_client_no_auth()
+
+
+def nouveau(hass: HomeAssistant, rappels: Rappels, **reglages) -> TelephoneSip:
+    entree = MockConfigEntry(domain=DOMAIN)
+    entree.add_to_hass(hass)
+    parametres = {
+        "slug": SLUG,
+        "domaine": DOMAINE,
+        "compte": 1,
+        "webhook_global": GLOBAL,
+        "sonnerie": 30,
+        "duree_max": 60,
+        "duree_entrant": 300,
+    }
+    parametres.update(reglages)
+    telephone = TelephoneSip(
+        hass,
+        entree,
+        **parametres,
+        sur_touche=lambda *a: rappels.touche(*a),
+        sur_issue=rappels.issue,
+        journaliser=rappels.journaliser,
+    )
+    CREES.append(telephone)
+    return telephone
+
+
+async def demarre(hass, rappels, appel_en_cours=None, **reglages) -> TelephoneSip:
+    telephone = nouveau(hass, rappels, **reglages)
+    await telephone.async_demarrer(appel_en_cours)
+    await hass.async_block_till_done()
+    return telephone
+
+
+def commandes(stdin: list[ServiceCall]) -> list[tuple[str, str]]:
+    """(commande, numéro) envoyés à l'app, dans l'ordre."""
+    return [(c.data["input"]["command"], c.data["input"]["number"]) for c in stdin]
+
+
+def sip(numero: str) -> str:
+    return f"sip:{numero}@{DOMAINE}"
+
+
+def webhook_appel(appel: ServiceCall) -> str:
+    return appel.data["input"]["webhook_to_call"]["call_disconnected"]
+
+
+def evenement(nom: str, internal_id: int = 7, **extra) -> dict:
+    """Charge d'un événement ha-sip-ng (essais du 07/12/2026)."""
+    return {
+        "event": nom,
+        "internal_id": internal_id,
+        "call_direction": "outgoing",
+        "call_id": f"appel-{internal_id}",
+        "parsed_remote_uri": {"user": NUMERO_A, "host": DOMAINE},
+        "sip_account": 1,
+        **extra,
+    }
+
+
+async def poster(hass, client, ident: str, donnees: dict) -> None:
+    reponse = await client.post(f"/api/webhook/{ident}", json=donnees)
+    assert reponse.status == 200
+    await hass.async_block_till_done()
+
+
+# --- Commande dial -------------------------------------------------------------
+
+
+async def test_dial_contenu(hass, stdin, rappels):
+    telephone = await demarre(hass, rappels)
+    message = "Intrusion : Baie à 10:00. Appuyez sur 1 pour acquitter."
+    telephone.appeler("k1", "a", NUMERO_A, message, 2)
+    await hass.async_block_till_done()
+
+    (appel,) = stdin
+    assert appel.domain == "hassio" and appel.service == "addon_stdin"
+    ident = webhook_appel(appel)
+    assert IDENTIFIANT.fullmatch(ident)
+    assert appel.data == {
+        "addon": SLUG,
+        "input": {
+            "command": "dial",
+            "number": sip(NUMERO_A),
+            "ring_timeout": 30,
+            "sip_account": 1,
+            "webhook_to_call": {cle: ident for cle in CLES_WEBHOOK},
+            "menu": {
+                "id": "alerte",
+                "message": message,
+                "language": "fr-FR",
+                "timeout": 60,
+                "post_action": "repeat_message",
+                "choices": {
+                    "1": {
+                        "id": "acquitte",
+                        "message": "Alerte acquittée. Au revoir.",
+                        "post_action": "hangup",
+                    }
+                },
+            },
+        },
+    }
+    assert telephone.occupe is True
+    assert telephone.instantane() == {"numero": NUMERO_A, "cle": "k1", "contact": "a"}
+
+
+async def test_chaque_appel_son_webhook(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    premier = webhook_appel(stdin[0])
+    await poster(hass, client, premier, evenement("call_disconnected", 7))
+    telephone.appeler("k1", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    second = webhook_appel(stdin[1])
+    assert premier != second
+    # Le webhook du premier appel n'existe plus : rien ne le rattache au second.
+    await poster(hass, client, premier, evenement("dtmf_digit", 8, digit="1"))
+    assert rappels.touches == []
+
+
+# --- Issues --------------------------------------------------------------------
+
+
+async def test_touche_1_acquitte(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    ident = webhook_appel(stdin[0])
+
+    await poster(hass, client, ident, evenement("call_established"))
+    assert rappels.ordre == []
+    await poster(hass, client, ident, evenement("dtmf_digit", digit="1"))
+    assert rappels.ordre == [("touche", "k1", "a"), ("issue", "k1", "a", "acquitte")]
+    assert telephone.occupe is True  # le message d'au revoir, puis hangup par l'app
+
+    await poster(hass, client, ident, evenement("call_disconnected"))
+    assert len(rappels.ordre) == 2  # pas d'issue « sans touche » en plus
+    assert telephone.occupe is False and telephone.instantane() is None
+
+
+async def test_decroche_sans_touche_n_acquitte_pas(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    ident = webhook_appel(stdin[0])
+
+    await poster(hass, client, ident, evenement("call_established"))
+    await poster(hass, client, ident, evenement("dtmf_digit", digit="2"))
+    await poster(hass, client, ident, evenement("call_disconnected"))
+    assert rappels.touches == []
+    assert rappels.issues == [("k1", "a", "sans_touche")]
+    assert telephone.occupe is False
+
+
+async def test_pas_de_reponse(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k1", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    ident = webhook_appel(stdin[0])
+
+    await poster(hass, client, ident, evenement("ring_timeout"))
+    assert rappels.issues == [("k1", "a", "sans_reponse")]
+    # Ligne libérée : l'appel suivant part.
+    assert commandes(stdin) == [("dial", sip(NUMERO_A)), ("dial", sip(NUMERO_B))]
+    assert telephone.instantane() == {"numero": NUMERO_B, "cle": "k1", "contact": "b"}
+    # Un call_disconnected tardif du premier appel (webhook global) n'y change rien.
+    await poster(hass, client, GLOBAL, evenement("call_disconnected"))
+    assert rappels.issues == [("k1", "a", "sans_reponse")]
+    assert telephone.occupe is True
+
+
+# --- File d'appels -------------------------------------------------------------
+
+
+async def test_file_un_seul_appel_et_priorite(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    # Priorités du moteur : contrainte 0, panique 1, intrusion 2, incendie 3, fuite 4.
+    telephone.appeler("fuite", "a", NUMERO_A, "Fuite", 4)
+    await hass.async_block_till_done()
+    telephone.appeler("fuite", "b", NUMERO_B, "Fuite", 4)
+    telephone.appeler("contrainte", "c", NUMERO_C, "Contrainte", 0)
+    await hass.async_block_till_done()
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]  # un seul appel à la fois
+
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("call_disconnected", 1))
+    # La contrainte passe devant la fuite arrivée avant elle.
+    assert commandes(stdin)[1:] == [("dial", sip(NUMERO_C))]
+    assert stdin[1].data["input"]["menu"]["message"] == "Contrainte"
+
+    await poster(hass, client, webhook_appel(stdin[1]), evenement("call_disconnected", 2))
+    assert commandes(stdin)[2:] == [("dial", sip(NUMERO_B))]
+    await poster(hass, client, webhook_appel(stdin[2]), evenement("call_disconnected", 3))
+    assert len(stdin) == 3 and telephone.occupe is False
+    assert [i[:2] for i in rappels.issues] == [("fuite", "a"), ("contrainte", "c"), ("fuite", "b")]
+
+
+async def test_meme_priorite_ordre_d_arrivee(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k0", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k1", "b", NUMERO_B, "m", 2)
+    telephone.appeler("k2", "c", NUMERO_C, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("call_disconnected", 1))
+    await poster(hass, client, webhook_appel(stdin[1]), evenement("call_disconnected", 2))
+    assert commandes(stdin) == [
+        ("dial", sip(NUMERO_A)),
+        ("dial", sip(NUMERO_B)),
+        ("dial", sip(NUMERO_C)),
+    ]
+
+
+# --- Raccrochage de sécurité ---------------------------------------------------
+
+
+async def test_raccrochage_securite(hass, freezer, stdin, rappels):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k1", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+
+    await avancer(hass, freezer, 89)
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+    await avancer(hass, freezer, 1)  # sonnerie 30 s + durée maximale 60 s
+    # Le hangup part avant l'appel suivant (même numéro possible).
+    assert commandes(stdin) == [
+        ("dial", sip(NUMERO_A)),
+        ("hangup", sip(NUMERO_A)),
+        ("dial", sip(NUMERO_B)),
+    ]
+    assert stdin[1].data == {
+        "addon": SLUG,
+        "input": {"command": "hangup", "number": sip(NUMERO_A)},
+    }
+    # Jamais décroché : pas de réponse.
+    assert rappels.issues == [("k1", "a", "sans_reponse")]
+    assert telephone.instantane() == {"numero": NUMERO_B, "cle": "k1", "contact": "b"}
+    # Le journal ne cite jamais un numéro en clair.
+    ((message, cle),) = rappels.journal
+    assert cle == "k1" and "Raccrochage de sécurité" in message
+    assert NUMERO_A not in message and message.endswith("01")
+
+
+async def test_raccrochage_securite_apres_decroche(hass, freezer, stdin, rappels, client):
+    telephone = await demarre(hass, rappels, sonnerie=20, duree_max=40)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("call_established"))
+    await avancer(hass, freezer, 60)
+    assert commandes(stdin)[-1] == ("hangup", sip(NUMERO_A))
+    assert rappels.issues == [("k1", "a", "sans_touche")]
+    assert telephone.occupe is False
+
+
+async def test_raccrochage_securite_apres_touche_1(hass, freezer, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("dtmf_digit", digit="1"))
+    await avancer(hass, freezer, 90)
+    assert commandes(stdin)[-1] == ("hangup", sip(NUMERO_A))
+    assert rappels.issues == [("k1", "a", "acquitte")]  # une seule issue
+    assert telephone.occupe is False
+
+
+async def test_aucune_minuterie_apres_l_appel(hass, freezer, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("call_disconnected"))
+    await avancer(hass, freezer, 200)
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+    assert telephone.occupe is False
+
+
+# --- Annulation ----------------------------------------------------------------
+
+
+async def test_annulation_retire_de_la_file(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k2", "b", NUMERO_B, "m", 2)
+    telephone.appeler("k2", "c", NUMERO_C, "m", 2)
+    telephone.appeler("k3", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+
+    telephone.annuler("k2", "b")  # seulement B pour k2
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("call_disconnected", 1))
+    assert commandes(stdin)[1:] == [("dial", sip(NUMERO_C))]
+
+    telephone.annuler("k3")  # tous les appels de k3
+    await poster(hass, client, webhook_appel(stdin[1]), evenement("call_disconnected", 2))
+    assert len(stdin) == 2 and telephone.occupe is False
+
+
+async def test_annulation_raccroche_l_appel_en_cours(hass, stdin, rappels, client):
+    """Un auteur de contrainte en cours d'appel : raccroché aussitôt."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 0)
+    telephone.appeler("k1", "b", NUMERO_B, "m", 0)
+    await hass.async_block_till_done()
+    ident = webhook_appel(stdin[0])
+
+    telephone.annuler("k1", "a")
+    await hass.async_block_till_done()
+    assert commandes(stdin) == [
+        ("dial", sip(NUMERO_A)),
+        ("hangup", sip(NUMERO_A)),
+        ("dial", sip(NUMERO_B)),
+    ]
+    assert rappels.issues == []  # retiré, pas d'issue (jamais re-entrant)
+    # Ses événements tardifs ne touchent plus à rien.
+    await poster(hass, client, ident, evenement("dtmf_digit", digit="1"))
+    assert rappels.touches == []
+    assert telephone.instantane()["contact"] == "b"
+
+
+async def test_annulation_ne_coupe_pas_l_au_revoir(hass, stdin, rappels, client):
+    """Touche 1 : l'acquittement annule les appels de l'alerte, mais l'appel
+    en cours finit son message d'au revoir."""
+    telephone = await demarre(hass, rappels)
+    rappels.touche = lambda cle, c: telephone.annuler(cle)  # comme l'Alerteur
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k1", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("dtmf_digit", digit="1"))
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]  # ni hangup, ni B
+    assert telephone.occupe is True
+
+
+# --- Corrélation, doublons -----------------------------------------------------
+
+
+async def test_evenement_double_traite_une_fois(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    ident = webhook_appel(stdin[0])
+
+    touche = evenement("dtmf_digit", digit="1")
+    await poster(hass, client, ident, touche)
+    await poster(hass, client, GLOBAL, touche)
+    await poster(hass, client, ident, touche)  # ha-sip-ng qui réessaie
+    assert rappels.touches == [("k1", "a")]
+    assert rappels.issues == [("k1", "a", "acquitte")]
+
+    fin = evenement("call_disconnected")
+    await poster(hass, client, GLOBAL, fin)
+    telephone.appeler("k2", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    assert telephone.instantane()["contact"] == "b"
+    # Le même call_disconnected, en retard sur le webhook de l'appel : ignoré.
+    await poster(hass, client, ident, fin)
+    await poster(hass, client, GLOBAL, fin)
+    assert telephone.occupe is True and len(rappels.ordre) == 2
+
+
+async def test_global_seul_route_vers_l_appel_en_cours(hass, stdin, rappels, client):
+    """Repli : ``webhook_to_call`` non honoré, tout arrive sur le global."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, evenement("call_established", 9))
+    # Un événement d'un autre appel sortant (autre internal_id) : ignoré.
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 4, digit="1"))
+    assert rappels.ordre == []
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 9, digit="1"))
+    assert rappels.touches == [("k1", "a")]
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 9))
+    assert telephone.occupe is False
+
+
+async def test_evenement_entrant_non_route(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    entrant = evenement("dtmf_digit", 3, digit="1") | {"call_direction": "incoming"}
+    await poster(hass, client, GLOBAL, entrant)
+    fin = evenement("call_disconnected", 3) | {"call_direction": "incoming"}
+    await poster(hass, client, GLOBAL, fin)
+    assert rappels.ordre == [] and telephone.occupe is True
+
+
+async def test_charge_illisible_ignoree(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    reponse = await client.post(f"/api/webhook/{webhook_appel(stdin[0])}", data="pas du json")
+    assert reponse.status == 200
+    reponse = await client.post(f"/api/webhook/{GLOBAL}", json=["liste"])
+    assert reponse.status == 200
+    await hass.async_block_till_done()
+    assert rappels.ordre == [] and telephone.occupe is True
+
+
+# --- Démarrage, arrêt ----------------------------------------------------------
+
+
+async def test_redemarrage_pendant_appel(hass, stdin, rappels):
+    telephone = nouveau(hass, rappels)
+    # Une alerte demandée avant la fin du démarrage attend dans la file.
+    telephone.appeler("k2", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    assert stdin == []
+
+    await telephone.async_demarrer({"numero": NUMERO_A, "cle": "k1", "contact": "a"})
+    await hass.async_block_till_done()
+    # L'appel noté en cours est raccroché, puis la file reprend.
+    assert commandes(stdin) == [("hangup", sip(NUMERO_A)), ("dial", sip(NUMERO_B))]
+    assert rappels.issues == []
+    ((message, cle),) = rappels.journal
+    assert cle == "k1" and NUMERO_A not in message
+
+
+async def test_redemarrage_ligne_libre(hass, stdin, rappels):
+    telephone = await demarre(hass, rappels, {"numero": NUMERO_A, "cle": "k1", "contact": "a"})
+    assert commandes(stdin) == [("hangup", sip(NUMERO_A))]
+    assert telephone.occupe is False and telephone.instantane() is None
+
+
+@pytest.mark.parametrize("appel_en_cours", [None, {}, {"numero": 12}, {"cle": "k1"}, "x"])
+async def test_redemarrage_sans_appel_valide(hass, stdin, rappels, appel_en_cours):
+    telephone = await demarre(hass, rappels, appel_en_cours)
+    assert stdin == [] and telephone.occupe is False
+
+
+async def test_redemarrage_hangup_en_echec(hass, rappels):
+    """L'app injoignable au démarrage : rien ne casse, aucune issue."""
+    assert await async_setup_component(hass, "webhook", {})
+    telephone = await demarre(hass, rappels, {"numero": NUMERO_A, "cle": "k1", "contact": "a"})
+    assert telephone.occupe is False and rappels.issues == []
+
+
+async def test_arret_desenregistre_les_webhooks(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    ident = webhook_appel(stdin[0])
+    await telephone.async_arreter()
+    # L'appel en cours reste dans l'instantané (raccroché au prochain démarrage).
+    assert telephone.instantane() == {"numero": NUMERO_A, "cle": "k1", "contact": "a"}
+    await poster(hass, client, ident, evenement("dtmf_digit", digit="1"))
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", digit="1"))
+    assert rappels.ordre == []
+
+    # Rechargement : les mêmes webhooks s'enregistrent de nouveau.
+    autres = Rappels()
+    second = await demarre(hass, autres)
+    second.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 11, digit="1"))
+    assert autres.touches == [("k1", "a")]
+
+
+async def test_arret_annule_le_raccrochage_de_securite(hass, freezer, stdin, rappels):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await telephone.async_arreter()
+    await avancer(hass, freezer, 120)
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+
+
+async def test_sans_webhook_global(hass, stdin, rappels, client):
+    telephone = await demarre(hass, rappels, webhook_global="")
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", digit="1"))
+    assert rappels.ordre == []
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("dtmf_digit", digit="1"))
+    assert rappels.touches == [("k1", "a")]
+
+
+# --- Échec ---------------------------------------------------------------------
+
+
+async def test_app_non_configuree_echec(hass, stdin, rappels):
+    telephone = await demarre(hass, rappels, slug="")
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    # Jamais d'issue pendant appeler() : l'Alerteur est en plein lot d'effets.
+    assert rappels.issues == []
+    await hass.async_block_till_done()
+    assert stdin == []
+    assert rappels.issues == [("k1", "a", "echec")]
+    assert telephone.occupe is False
+
+
+async def test_service_absent_echec_puis_appel_suivant(hass, rappels):
+    assert await async_setup_component(hass, "webhook", {})
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k1", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    assert rappels.issues == [("k1", "a", "echec"), ("k1", "b", "echec")]
+    assert telephone.occupe is False
+
+
+async def test_service_en_erreur_echec(hass, rappels):
+    assert await async_setup_component(hass, "webhook", {})
+    recus: list[ServiceCall] = []
+
+    async def addon_stdin(appel: ServiceCall) -> None:
+        recus.append(appel)
+        if len(recus) == 1:
+            raise HomeAssistantError("app arrêtée")
+
+    hass.services.async_register("hassio", "addon_stdin", addon_stdin)
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    telephone.appeler("k1", "b", NUMERO_B, "m", 2)
+    await hass.async_block_till_done()
+    assert rappels.issues == [("k1", "a", "echec")]
+    # Ligne libérée, appel suivant.
+    assert commandes(recus) == [("dial", sip(NUMERO_A)), ("dial", sip(NUMERO_B))]
+    assert telephone.instantane()["contact"] == "b"
+
+
+# --- Branchement sur l'Alerteur --------------------------------------------------
+
+OPTIONS_SIP = {
+    "sip_app": SLUG,
+    "sip_domaine": DOMAINE,
+    "sip_webhook": GLOBAL,
+}
+
+
+async def preparer_sip(hass, freezer, *, telephone_b: str | None = NUMERO_B):
+    notifications = {
+        nom: async_mock_service(hass, "notify", nom)
+        for nom in ("mobile_app_a", "mobile_app_b", "secours")
+    }
+    hass.states.async_set(BAIE, "off")
+    entree = await installer(
+        hass,
+        capteur("baie", BAIE, "fenetre"),
+        contact(
+            "a",
+            "A",
+            rang=1,
+            notify="notify.mobile_app_a",
+            telephone=NUMERO_A,
+            code=EMPREINTE_A,
+            contrainte=EMPREINTE_CONTRAINTE_A,
+        ),
+        contact("b", "B", rang=2, notify="notify.mobile_app_b", telephone=telephone_b),
+        secours="notify.secours",
+        rodage=False,
+        **OPTIONS_SIP,
+    )
+    await stabiliser(hass, freezer)
+    return entree, notifications
+
+
+async def test_alerte_appelle_et_touche_1_acquitte(hass, freezer, hass_client_no_auth):
+    stdin = async_mock_service(hass, "hassio", "addon_stdin")
+    entree, _ = await preparer_sip(hass, freezer)
+    centrale = entree.runtime_data
+    client = await hass_client_no_auth()
+    acquittees = async_capture_events(hass, f"{DOMAIN}_alert_acknowledged")
+    await declencher(hass, centrale)
+    texte = f"Intrusion : Baie à {heure()}, alarme en Absent"
+
+    await avancer(hass, freezer, 120)  # délai d'appel du premier rang
+    (dial,) = stdin
+    assert dial.data["input"]["number"] == sip(NUMERO_A)
+    assert dial.data["input"]["menu"]["message"] == f"{texte} Appuyez sur 1 pour acquitter."
+    # L'appel en cours est persisté avec la centrale.
+    cle = centrale.etat_public()["alertes"][0]["cle"]
+    assert centrale._instantane()["appel"] == {"numero": NUMERO_A, "cle": cle, "contact": "a"}
+
+    ident = webhook_appel(dial)
+    await poster(hass, client, ident, evenement("call_established"))
+    await poster(hass, client, ident, evenement("dtmf_digit", digit="1"))
+    assert [(e.data["par"], e.data["moyen"]) for e in acquittees] == [("A", "touche")]
+    assert centrale.etat_public()["alertes"] == []
+    await poster(hass, client, ident, evenement("call_disconnected"))
+    assert centrale._instantane()["appel"] is None
+
+
+async def test_alerte_sans_reponse_inscrite(hass, freezer, hass_client_no_auth):
+    stdin = async_mock_service(hass, "hassio", "addon_stdin")
+    entree, _ = await preparer_sip(hass, freezer)
+    centrale = entree.runtime_data
+    client = await hass_client_no_auth()
+    await declencher(hass, centrale)
+    await avancer(hass, freezer, 120)
+    await poster(hass, client, webhook_appel(stdin[0]), evenement("ring_timeout"))
+    assert [e for e in centrale.journal.lire() if e.message == "Appel de A : pas de réponse"]
+    prevenus = centrale.etat_public()["alertes"][0]["prevenus"]
+    assert next(p for p in prevenus if p["canal"] == "appel")["issue"] == "sans_reponse"
+
+
+async def test_echec_ouvre_une_alerte_chaine(hass, freezer):
+    entree, notifications = await preparer_sip(hass, freezer)  # hassio absent
+    centrale = entree.runtime_data
+    ouvertes = async_capture_events(hass, f"{DOMAIN}_alert_opened")
+    await declencher(hass, centrale)
+    await avancer(hass, freezer, 120)
+
+    journal = centrale.journal.lire()
+    assert [e for e in journal if e.message == "Appel de A : échec"]
+    (impossible,) = [e for e in journal if e.message.startswith("Appel impossible vers A")]
+    assert impossible.type == "appel"
+    assert [e.data["categorie"] for e in ouvertes] == ["intrusion", "chaine"]
+    assert notifications["secours"][-1].data["message"] == (
+        "Chaîne d'alerte : app ha-sip-ng en échec (appel impossible vers A)"
+    )
+    # La cascade continue : B au rang 2 (appel en échec lui aussi, sans nouvelle chaîne).
+    await avancer(hass, freezer, 60)
+    assert len(notifications["mobile_app_b"]) == 1
+    await avancer(hass, freezer, 120)
+    assert len([e for e in centrale.journal.lire() if e.message == "Appel de B : échec"]) == 1
+    assert [e.data["categorie"] for e in ouvertes] == ["intrusion", "chaine"]
+
+
+async def test_contrainte_appels_masques_sans_chaine(hass, freezer):
+    tous = async_capture_events(hass, f"{DOMAIN}_alert_opened")
+    entree, notifications = await preparer_sip(hass, freezer)  # hassio absent : échec
+    centrale = entree.runtime_data
+    await centrale.async_acquitter(CONTRAINTE_A, "service")  # ouvre la contrainte
+    await hass.async_block_till_done()
+    assert [o["categorie"] for o in centrale.alerteur.ouvertes(publiques=False)] == [
+        "contrainte"
+    ]
+    await avancer(hass, freezer, 120)  # appel de B (rang 2, seul destinataire)
+
+    masquees = [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
+    assert [e for e in masquees if e.message == "Appel de B : échec"]
+    impossibles = [
+        e
+        for e in centrale.journal.lire(avec_masques=True)
+        if e.message.startswith("Appel impossible")
+    ]
+    assert impossibles and all(e.masque and e.type == "appel" for e in impossibles)
+    # Aucune alerte chaîne : elle trahirait la contrainte.
+    assert tous == []
+    assert notifications["secours"] == []
+    visibles = " ".join(e.message for e in centrale.journal.lire())
+    assert "Appel" not in visibles and NUMERO_B not in visibles
+
+
+async def test_contrainte_raccrochage_masque(hass, freezer):
+    async_mock_service(hass, "hassio", "addon_stdin")
+    entree, _ = await preparer_sip(hass, freezer)
+    centrale = entree.runtime_data
+    await centrale.async_acquitter(CONTRAINTE_A, "service")
+    await hass.async_block_till_done()
+    await avancer(hass, freezer, 120)  # appel de B
+    await avancer(hass, freezer, 90)  # raccrochage de sécurité
+    tout = centrale.journal.lire(avec_masques=True)
+    securite = [e for e in tout if "Raccrochage de sécurité" in e.message]
+    assert securite and all(e.masque and e.type == "appel" and e.alerte for e in securite)
+    assert not [e for e in centrale.journal.lire() if "Raccrochage" in e.message]
+
+
+async def test_rechargement_pendant_appel_raccroche(hass, freezer):
+    stdin = async_mock_service(hass, "hassio", "addon_stdin")
+    entree, _ = await preparer_sip(hass, freezer)
+    centrale = entree.runtime_data
+    await declencher(hass, centrale)
+    await avancer(hass, freezer, 120)
+    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+
+    assert await hass.config_entries.async_reload(entree.entry_id)
+    await hass.async_block_till_done()
+    assert commandes(stdin) == [("dial", sip(NUMERO_A)), ("hangup", sip(NUMERO_A))]
+    assert entree.runtime_data._instantane()["appel"] is None
+    # La cascade reprend : B au rang 2, appelé 120 s après sa notification.
+    await avancer(hass, freezer, 60)  # t0 + 180 s : notification de B
+    await avancer(hass, freezer, 120)  # t0 + 300 s : appel de B
+    assert commandes(stdin)[-1] == ("dial", sip(NUMERO_B))
+
+
+async def test_sans_app_telephone_non_configure(hass, freezer):
+    """App, domaine ou webhook absent : pas de téléphone (chemin existant)."""
+    stdin = async_mock_service(hass, "hassio", "addon_stdin")
+    hass.states.async_set(BAIE, "off")
+    entree = await installer(
+        hass,
+        capteur("baie", BAIE, "fenetre"),
+        contact("a", "A", rang=1, notify=None, telephone=NUMERO_A),
+        sip_app=SLUG,
+        sip_domaine=DOMAINE,
+        sip_webhook="",
+        rodage=False,
+    )
+    await stabiliser(hass, freezer)
+    assert entree.runtime_data.alerteur.telephone is None
+    await declencher(hass, entree.runtime_data)
+    await hass.async_block_till_done()
+    assert stdin == []
+    assert [
+        e for e in entree.runtime_data.journal.lire() if "téléphone non configuré" in e.message
+    ]

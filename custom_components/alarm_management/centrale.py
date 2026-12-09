@@ -243,6 +243,7 @@ class Centrale:
         )
         self._automatismes = Automatismes(hass, self, self._personnes, options)
         self._alerteur = Alerteur(hass, self, self._personnes, options)
+        self._appel_restaure: Any = None  # appel d'alerte en cours avant l'arrêt
         self._verrou = asyncio.Lock()
         self._debut = 0.0
         self._demarree = False  # machine.demarrer appelé
@@ -303,6 +304,9 @@ class Centrale:
                     self._hass, STABILISATION_MAX - STABILISATION, self._async_attente_ecoulee
                 )
             )
+        # L'appel en cours avant l'arrêt est raccroché avant tout nouvel appel.
+        await self._alerteur.async_demarrer_telephone(self._appel_restaure)
+        self._appel_restaure = None
         # Les alertes reprennent leur cascade où elle en était, sans attendre.
         self._alerteur.demarrer()
 
@@ -350,6 +354,7 @@ class Centrale:
         self._commandes.arreter()
         self._automatismes.arreter()
         self._alerteur.arreter()
+        await self._alerteur.async_arreter_telephone()
         self._annuler_minuterie()
         await self._sirenes.async_arreter()
         async with self._verrou:  # attend la fin d'un appel en cours
@@ -376,6 +381,7 @@ class Centrale:
                 self._signaler_etat_illisible()
         self._piles.restaurer(donnees.get("piles"))
         self._alerteur.restaurer(donnees.get("alertes"))
+        self._appel_restaure = donnees.get("appel")
 
     def _signaler_etat_illisible(self) -> None:
         """Centrale remise à l'arrêt : trace, journal et notification persistante."""
@@ -892,6 +898,7 @@ class Centrale:
                 "verificateur": self._verificateur.instantane(),
                 "piles": self._piles.instantane(),
                 "alertes": self._alerteur.instantane(),
+                "appel": self._alerteur.appel_en_cours(),
             }
         )
 

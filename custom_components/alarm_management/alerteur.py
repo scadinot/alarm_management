@@ -47,11 +47,19 @@ from .const import (
     CANAL_NOTIFICATION,
     CONF_DELAI_APPEL,
     CONF_DELAI_SUIVANT,
+    CONF_DUREE_APPEL,
+    CONF_DUREE_ENTRANT,
     CONF_RODAGE,
     CONF_SECOURS,
+    CONF_SIP_APP,
+    CONF_SIP_COMPTE,
+    CONF_SIP_DOMAINE,
+    CONF_SIP_WEBHOOK,
+    CONF_SONNERIE,
     DOMAIN,
     OPTIONS_PAR_DEFAUT,
 )
+from .ha_sip import TelephoneSip
 from .machine import EV_PANIC, EV_SENSOR_FAULT, EV_TRIGGERED, Evenement, Mode
 
 if TYPE_CHECKING:
@@ -131,8 +139,8 @@ class Alerteur:
         self._contacts = _contacts(personnes)
         self._secours = _service(options.get(CONF_SECOURS))
         self._alertes = Alertes(self._reglages, self._contacts, heure_locale)
-        # Téléphone (Tâche 6) : tant qu'il manque, un appel est inscrit impossible.
-        self.telephone: Any = None
+        # Téléphone : sans app, domaine ou webhook, un appel est inscrit impossible.
+        self.telephone: TelephoneSip | None = self._creer_telephone(options)
         self._demarre = False
         self._arrete = False
         # Alertes « chaîne » à ouvrir après le lot en cours (envoi impossible).
@@ -153,6 +161,47 @@ class Alerteur:
 
     def instantane(self) -> dict[str, Any]:
         return self._alertes.instantane()
+
+    def appel_en_cours(self) -> dict[str, str] | None:
+        """Appel d'alerte en cours (raccroché au prochain démarrage)."""
+        return self.telephone.instantane() if self.telephone is not None else None
+
+    def _creer_telephone(self, options: Mapping[str, Any]) -> TelephoneSip | None:
+        def option(cle: str) -> Any:
+            return options.get(cle, OPTIONS_PAR_DEFAUT[cle])
+
+        slug = (option(CONF_SIP_APP) or "").strip()
+        domaine = (option(CONF_SIP_DOMAINE) or "").strip()
+        webhook_global = (option(CONF_SIP_WEBHOOK) or "").strip()
+        if not (slug and domaine and webhook_global):
+            return None
+        return TelephoneSip(
+            self._hass,
+            self._centrale._entry,
+            slug=slug,
+            domaine=domaine,
+            compte=int(option(CONF_SIP_COMPTE)),
+            webhook_global=webhook_global,
+            sonnerie=int(option(CONF_SONNERIE)),
+            duree_max=int(option(CONF_DUREE_APPEL)),
+            duree_entrant=int(option(CONF_DUREE_ENTRANT)),
+            sur_touche=self.touche,
+            sur_issue=self.issue_appel,
+            journaliser=self._journaliser_appel,
+            sur_changement=self._appel_change,
+        )
+
+    async def async_demarrer_telephone(self, appel_en_cours: Any) -> None:
+        """Avant ``demarrer`` : l'appel noté en cours avant l'arrêt est raccroché
+        avant que la cascade puisse en demander un autre."""
+        if self.telephone is not None and not self._arrete:
+            await self.telephone.async_demarrer(
+                appel_en_cours if isinstance(appel_en_cours, Mapping) else None
+            )
+
+    async def async_arreter_telephone(self) -> None:
+        if self.telephone is not None:
+            await self.telephone.async_arreter()
 
     @callback
     def demarrer(self) -> None:
@@ -321,7 +370,44 @@ class Alerteur:
 
     @callback
     def issue_appel(self, cle: str, contact: str, issue: str) -> None:
+        """Issue d'un appel ; un échec (app arrêtée, commande refusée) est
+        inscrit et ouvre une alerte *chaîne* (jamais pour une contrainte)."""
+        if issue == "echec" and not self._arrete:
+            from .centrale import J_APPEL  # import différé : centrale importe ce module
+
+            masque = cle in self._cles_masquees()
+            nom = self._nom(contact)
+            self._centrale._journaliser(
+                J_APPEL,
+                f"Appel impossible vers {nom} : app ha-sip-ng en échec",
+                masque=masque,
+                alerte=cle,
+            )
+            self._apres_echec(
+                f"App ha-sip-ng en échec (appel impossible vers {nom})",
+                REPETITION_TELEPHONE,
+                masque,
+            )
         self._executer(lambda t: self._alertes.issue_appel(cle, contact, issue, t))
+
+    def _nom(self, contact: str) -> str:
+        personne = self._personnes.get(contact)
+        return personne.nom if personne is not None else contact
+
+    def _journaliser_appel(self, message: str, cle: str) -> None:
+        """Entrée d'appel du téléphone : masquée tant que son alerte est une
+        contrainte ouverte."""
+        from .centrale import J_APPEL  # import différé : centrale importe ce module
+
+        self._centrale._journaliser(
+            J_APPEL, message, masque=cle in self._cles_masquees(), alerte=cle
+        )
+
+    def _appel_change(self) -> None:
+        """Appel en cours changé : persisté (par la section de la centrale si
+        elle est en cours)."""
+        if not self._arrete and not self._centrale._verrou.locked():
+            self._centrale._persister()
 
     @callback
     def _action_notification(self, event: Event) -> None:

@@ -15,7 +15,10 @@ def test_manifest():
     assert data["version"] == "0.1.1"
     assert data["single_config_entry"] is True and data["config_flow"] is True
     assert data["requirements"] == []
-    assert {"http", "frontend", "panel_custom", "websocket_api"} <= set(data["dependencies"])
+    assert {"http", "frontend", "panel_custom", "webhook", "websocket_api"} <= set(
+        data["dependencies"]
+    )
+    assert "hassio" in data["after_dependencies"]
 
 
 def test_hacs():
