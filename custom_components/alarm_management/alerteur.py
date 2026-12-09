@@ -61,11 +61,13 @@ from .const import (
     CONF_SIP_APP,
     CONF_SIP_COMPTE,
     CONF_SIP_DOMAINE,
+    CONF_SIP_ENREGISTREMENT,
     CONF_SIP_WEBHOOK,
     CONF_SONNERIE,
     DOMAIN,
     OPTIONS_PAR_DEFAUT,
 )
+from .chaine import SurveillanceChaine
 from .ha_sip import TelephoneSip
 from .machine import EV_PANIC, EV_SENSOR_FAULT, EV_TRIGGERED, Etat, Evenement, Mode
 
@@ -162,6 +164,8 @@ class Alerteur:
         self._alertes = Alertes(self._reglages, self._contacts, heure_locale)
         # Téléphone : sans app, domaine ou webhook, un appel est inscrit impossible.
         self.telephone: TelephoneSip | None = self._creer_telephone(options)
+        # Surveillance de la chaîne : seulement si l'app est configurée.
+        self._chaine: SurveillanceChaine | None = self._creer_chaine(options)
         self._demarre = False
         self._arrete = False
         # Alertes « chaîne » à ouvrir après le lot en cours (envoi impossible).
@@ -186,6 +190,28 @@ class Alerteur:
     def appel_en_cours(self) -> dict[str, str] | None:
         """Appel d'alerte en cours (raccroché au prochain démarrage)."""
         return self.telephone.instantane() if self.telephone is not None else None
+
+    def _creer_chaine(self, options: Mapping[str, Any]) -> SurveillanceChaine | None:
+        slug = (options.get(CONF_SIP_APP) or "").strip()
+        if not slug:
+            return None
+        capteur = (options.get(CONF_SIP_ENREGISTREMENT) or "").strip() or None
+        return SurveillanceChaine(
+            self._hass,
+            slug,
+            capteur,
+            lambda message: self.ouvrir(Categorie.CHAINE, message),
+            self._centrale._notifier,
+        )
+
+    def demarrer_chaine(self, debut: float) -> None:
+        """Début de la surveillance de la chaîne (fin de la stabilisation)."""
+        if self._chaine is not None and not self._arrete:
+            self._chaine.demarrer(debut)
+
+    def chaine_operationnelle(self) -> bool | None:
+        """``None`` : chaîne non surveillée ou état illisible."""
+        return None if self._chaine is None else self._chaine.operationnelle
 
     def _creer_telephone(self, options: Mapping[str, Any]) -> TelephoneSip | None:
         def option(cle: str) -> Any:
@@ -256,6 +282,8 @@ class Alerteur:
     @callback
     def arreter(self) -> None:
         self._arrete = True
+        if self._chaine is not None:
+            self._chaine.arreter()
         for desabonner in self._desabonnements:
             desabonner()
         self._desabonnements.clear()

@@ -400,6 +400,9 @@
       },
       "prete_armed_vacation": {
         "name": "Prête — Vacances"
+      },
+      "chaine": {
+        "name": "Chaîne d'alerte opérationnelle"
       }
     },
     "sensor": {

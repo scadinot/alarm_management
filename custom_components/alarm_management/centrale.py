@@ -342,6 +342,9 @@ class Centrale:
                 )
             )
         self._piles.demarrer()
+        # La surveillance de la chaîne d'alerte compte à partir de la fin de la
+        # stabilisation.
+        self._alerteur.demarrer_chaine(fin)
         return effets
 
     async def async_arreter(self) -> None:
@@ -655,6 +658,7 @@ class Centrale:
             if self._dernier_evenement is None
             else dict(self._dernier_evenement),
             "alertes": self._alerteur.ouvertes(),
+            "chaine": {"operationnelle": self._alerteur.chaine_operationnelle()},
         }
 
     @callback

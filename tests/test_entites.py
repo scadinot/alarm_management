@@ -230,6 +230,6 @@ async def test_bouton_essai_refuse_pendant_une_vraie_sirene(hass, freezer):
 async def test_entites_desabonnees_au_dechargement(hass, freezer):
     entree = await installer(hass)
     centrale = entree.runtime_data
-    assert len(centrale._ecouteurs) == 6  # panneau, 3 « Prête », dernier événement, bouton
+    assert len(centrale._ecouteurs) == 7  # panneau, 3 « Prête », chaîne, dernier événement, bouton
     await hass.config_entries.async_unload(entree.entry_id)
     assert len(centrale._ecouteurs) == 0
