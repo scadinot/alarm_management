@@ -318,7 +318,11 @@ Ce menu change les numéros de l'ancien menu (1 batteries, 2 alarme, 3 températ
 
 #### Message d'informations (touche 5)
 
-Depuis la 0.2.2, le message de la touche 5 s'écrit dans la carte **Informations (touche 5)** du panneau **Alarme**, réservée aux administrateurs, sous le journal. Fermée, elle montre le texte tel qu'il serait lu maintenant, avec un bouton **Modifier**. Ouverte, elle propose deux modes (**Lignes** et **Expert**), un aperçu en direct calculé par le même code que le téléphone, et les boutons **Enregistrer** et **Annuler**. L'enregistrement recharge l'intégration, comme les réglages.
+Depuis la 0.2.2, le message de la touche 5 s'écrit dans la carte **Informations (touche 5)** du panneau **Alarme**, réservée aux administrateurs, sous le journal. Fermée, elle montre le texte tel qu'il serait lu maintenant, avec un bouton **Modifier**. Ouverte, elle propose deux modes (**Lignes** et **Expert**), un aperçu en direct calculé par le même code que le téléphone, et les boutons **Enregistrer** et **Annuler**. L'enregistrement recharge l'intégration, comme les réglages. Fermée, la carte relit le message enregistré à chaque retour sur le panneau et recalcule le texte lu maintenant chaque minute.
+
+Le rechargement couperait la sirène et raccrocherait un appel en cours : **Enregistrer** est donc grisé tant qu'une alerte est ouverte, que l'alarme est déclenchée ou qu'un délai d'entrée court, et la carte affiche « Enregistrement impossible pendant une alerte ou un déclenchement. ».
+
+À l'enregistrement, seul le contenu du mode choisi doit être valide : au moins une ligne valide en mode Lignes, un modèle valide en mode Expert. Le contenu de l'autre mode n'est enregistré que s'il est valide lui aussi ; sinon, celui qui était enregistré reste. Un refus nomme la ligne (et le cas) en cause, par exemple « Ligne 2 : phrase invalide » ou « Ligne 1, cas 3 : contient invalide ».
 
 **Mode lignes.** Chaque ligne donne une phrase à lire :
 
@@ -326,9 +330,9 @@ Depuis la 0.2.2, le message de la touche 5 s'écrit dans la carte **Informations
 - le nombre de **décimales** (0 à 3, ou **Telles quelles** par défaut) : une valeur numérique est arrondie ; **une valeur texte avec des décimales demandées est traitée comme inconnue**, donc pour une valeur texte, laissez « Telles quelles » ;
 - la **phrase**, où `{valeur}` est remplacé par la valeur ;
 - **Si inconnu** : la phrase lue quand la valeur n'est pas disponible ;
-- des **cas** « si la valeur contient… », avec leurs textes, pour dire autre chose selon la valeur (**Ajouter un cas**, déplacer, supprimer).
+- des **cas** « si la valeur contient… », avec leurs textes, pour dire autre chose selon la valeur (**Ajouter un cas**, **Supprimer le cas**). Les cas ne se déplacent pas : ajoutez-les dans l'ordre voulu, car le premier cas qui correspond l'emporte.
 
-Les lignes se déplacent, se suppriment, et **Ajouter une ligne** en crée une (12 lignes au plus). Un texte fait 300 caractères au plus ; une ligne a 6 cas au plus, et un cas 6 textes au plus.
+Les lignes se déplacent, se suppriment, et **Ajouter une ligne** en crée une (12 lignes au plus). Un texte fait 300 caractères au plus, et une phrase ne peut pas être vide ni faite d'espaces ; une ligne a 6 cas au plus, et un cas 6 textes au plus.
 
 Règles du texte lu :
 
@@ -344,12 +348,12 @@ Exemple de message de trois lignes (entités génériques, à remplacer par les 
 | Ligne | Entité (attribut) | Décimales | Phrase | Cas |
 |---|---|---|---|---|
 | 1 | `sensor.batterie_soc` | 0 | « La batterie est à {valeur} pour cent. » | aucun |
-| 2 | `sensor.onduleur_etat` | Telles quelles | « L'onduleur est {valeur}. » | contient « charg » : « L'onduleur charge la batterie. » ; contient « inject » : « L'onduleur injecte sur le réseau. » |
+| 2 | `sensor.onduleur_etat` | Telles quelles | « L'onduleur est {valeur}. » | contient « décharg » : « La maison est sur batterie. » ; contient « charg » : « L'onduleur charge la batterie. » ; contient « inject » : « L'onduleur injecte sur le réseau. » |
 | 3 | `climate.salon` (`current_temperature`) | 1 | « Il fait {valeur} degrés dans le salon. » | aucun |
 
-Avec 87 % de batterie, l'onduleur en « Charge » et 20,5 degrés au salon, le message lu est : « La batterie est à 87 pour cent. L'onduleur charge la batterie. Il fait 20,5 degrés dans le salon. »
+Avec 87 % de batterie, l'onduleur en « Charge » et 20,5 degrés au salon, le message lu est : « La batterie est à 87 pour cent. L'onduleur charge la batterie. Il fait 20,5 degrés dans le salon. » Le cas « décharg » est placé **avant** « charg » : « Décharge » contient aussi « charg », et le premier cas qui correspond l'emporte.
 
-**Mode expert.** Le modèle Jinja des options, appelé **Message d'informations (mode expert)** dans la page **Alertes et téléphone**, n'est lu qu'en mode expert. Le mode et les lignes ne se règlent que dans le panneau.
+**Mode expert.** Le modèle Jinja des options, appelé **Message d'informations (mode expert)** dans la page **Alertes et téléphone**, n'est lu qu'en mode expert. Le mode et les lignes ne se règlent que dans le panneau. Le modèle s'écrit aux deux endroits : **Valider et enregistrer** n'écrit celui des réglages que s'il a été changé pendant ces réglages, sinon celui que le panneau a enregistré entre-temps est gardé.
 
 **Mise à jour vers la 0.2.2.** Une installation dont le message Jinja n'est pas vide passe en mode expert : son message continue d'être lu tel quel. Sinon, elle passe en mode lignes, sans ligne. Pour une nouvelle mise en service, recopiez les textes batteries et température de l'automatisation actuelle sous forme de lignes : ils citent des entités de votre maison.
 

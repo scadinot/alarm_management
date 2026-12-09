@@ -14,6 +14,7 @@ Le message d'informations de la touche 5 s'écrit dans le panneau. Les SMS OVH p
 
 - **Éditeur du message d'informations** : carte « Informations (touche 5) » dans le panneau Alarme (administrateurs), sous le journal. Fermée, elle montre le texte qui serait lu maintenant. Ouverte, elle propose un mode **Lignes** (entité, attribut facultatif, décimales de 0 à 3, phrase avec `{valeur}`, phrase « Si inconnu », cas « si la valeur contient… ») et un mode **Expert**, avec un aperçu en direct calculé par le même code que le téléphone. L'enregistrement recharge l'intégration.
 - Règles du texte : nombres arrondis et écrits avec une virgule, « contient » sans casse (le premier cas l'emporte), ligne omise si la valeur est inconnue et la phrase « Si inconnu » vide, phrases jamais passées au moteur de modèles. Limites : 12 lignes, 300 caractères par texte, 6 cas par ligne, 6 textes par cas.
+- Enregistrement : seul le contenu du mode choisi doit être valide (celui de l'autre mode n'est écrit que s'il l'est aussi) ; un refus nomme en français la ligne et le champ en cause. **Enregistrer** est grisé pendant une alerte, un déclenchement ou un délai d'entrée, car le rechargement couperait la sirène et l'appel.
 
 ### Modifié
 
