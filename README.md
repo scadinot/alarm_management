@@ -323,7 +323,7 @@ Depuis la 0.2.2, le message de la touche 5 s'écrit dans la carte **Informations
 **Mode lignes.** Chaque ligne donne une phrase à lire :
 
 - une **entité**, et facultativement un **attribut** de cette entité ;
-- le nombre de **décimales** (0 à 3) ;
+- le nombre de **décimales** (0 à 3, ou **Telles quelles** par défaut) : une valeur numérique est arrondie ; **une valeur texte avec des décimales demandées est traitée comme inconnue**, donc pour une valeur texte, laissez « Telles quelles » ;
 - la **phrase**, où `{valeur}` est remplacé par la valeur ;
 - **Si inconnu** : la phrase lue quand la valeur n'est pas disponible ;
 - des **cas** « si la valeur contient… », avec leurs textes, pour dire autre chose selon la valeur (**Ajouter un cas**, déplacer, supprimer).
@@ -344,7 +344,7 @@ Exemple de message de trois lignes (entités génériques, à remplacer par les 
 | Ligne | Entité (attribut) | Décimales | Phrase | Cas |
 |---|---|---|---|---|
 | 1 | `sensor.batterie_soc` | 0 | « La batterie est à {valeur} pour cent. » | aucun |
-| 2 | `sensor.onduleur_etat` | 0 | « L'onduleur est {valeur}. » | contient « charg » : « L'onduleur charge la batterie. » ; contient « inject » : « L'onduleur injecte sur le réseau. » |
+| 2 | `sensor.onduleur_etat` | Telles quelles | « L'onduleur est {valeur}. » | contient « charg » : « L'onduleur charge la batterie. » ; contient « inject » : « L'onduleur injecte sur le réseau. » |
 | 3 | `climate.salon` (`current_temperature`) | 1 | « Il fait {valeur} degrés dans le salon. » | aucun |
 
 Avec 87 % de batterie, l'onduleur en « Charge » et 20,5 degrés au salon, le message lu est : « La batterie est à 87 pour cent. L'onduleur charge la batterie. Il fait 20,5 degrés dans le salon. »
@@ -360,7 +360,7 @@ Avec 87 % de batterie, l'onduleur en « Charge » et 20,5 degrés au salon, le m
 1. **Mettre à jour** l'intégration par HACS (sans redémarrer tout de suite).
 2. **Supprimer** `automation.menu_vocal_sur_appel_entrant`, **avant** le redémarrage qui charge la 0.2.0.
 3. **Redémarrer** Home Assistant.
-4. **Régler** : dans les réglages, page **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours, message d'informations) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
+4. **Régler** : dans les réglages, page **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours) ; le message d'informations de la touche 5 se règle dans la carte **Informations (touche 5)** du panneau (voir [Message d'informations](#message-dinformations-touche-5)) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
 5. **Essayer**, en gardant le [mode rodage](#mode-rodage) actif au début :
    - le menu entrant (appelez depuis un numéro connu : touches 1, 5 et 0) ;
    - le bouton **Essai de la chaîne d'alerte** : notification et appel vers le premier rang, une fois en tapant 1, une fois sans répondre (messagerie) ;

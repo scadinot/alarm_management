@@ -51,7 +51,7 @@ Points relevés à la relecture de la 0.1.0, à faire avant de couper le mode ro
 
 ## Lot 3 — Téléphone entrant (0.3.0)
 
-- **Menu vocal complet** sur appel entrant (la 0.2.0 en livre la version en lecture seule : 1 état, 5 informations, 0 raccrocher) d'un numéro connu : état, mise en marche, arrêt, acquittement, informations maison (textes en modèles Jinja), raccrochage de sécurité.
+- **Menu vocal complet** sur appel entrant (la 0.2.0 en livre la version en lecture seule : 1 état, 5 informations, 0 raccrocher) d'un numéro connu : état, mise en marche, arrêt, acquittement, informations maison (message par lignes ou modèle Jinja en mode expert), raccrochage de sécurité.
 - **Saisie du code** chiffre par chiffre, avec la même vérification et le même blocage par numéro appelant.
 - **Commandes par SMS** (`ETAT`, `MARCHE <code>`, `ARRET <code>`, `OK <code>`) en réponse seulement, dans les 48 h qui suivent un SMS de l'intégration.
 
