@@ -222,7 +222,7 @@ def test_panneau_informations_copie_locale_du_serveur():
 
 def test_panneau_informations_ligne_invalide_traduite():
     js = JS.read_text(encoding="utf-8")
-    assert "ligne_invalide: 'Ligne invalide'," in js
+    assert "ligne_invalide: 'Ligne invalide.'," in js
 
 
 def test_panneau_informations_carte_fermee_rafraichie():

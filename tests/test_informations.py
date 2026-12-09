@@ -187,17 +187,17 @@ def test_rendu_tolerant_d_une_ligne_aberrante():
 
 @pytest.mark.parametrize(("lignes", "attendu"), [
     ([_ligne(phrase="")], "Ligne 1 : phrase invalide"),
-    ([_ligne(), _ligne(si_inconnu=3)], "Ligne 2 : si inconnu invalide"),
+    ([_ligne(), _ligne(si_inconnu=3)], "Ligne 2 : « si inconnu » invalide"),
     ([{"phrase": "Ok"}], "Ligne 1 : entité invalide"),
     ([_ligne(attribut=1)], "Ligne 1 : attribut invalide"),
-    ([_ligne(decimales=7)], "Ligne 1 : décimales invalide"),
+    ([_ligne(decimales=7)], "Ligne 1 : décimales invalides"),
     # Refus des validateurs propres au schéma (chemin bien préfixé).
     ([_ligne(entite="")], "Ligne 1 : entité invalide"),
     ([_ligne(entite="pas une entité")], "Ligne 1 : entité invalide"),
     ([_ligne(entite="sensor.x\n")], "Ligne 1 : entité invalide"),
     ([_ligne(phrase="   ")], "Ligne 1 : phrase invalide"),
     ([_ligne(cas=[{"contient": ["a"], "phrase": " \t "}])], "Ligne 1, cas 1 : phrase invalide"),
-    ([_ligne(decimales=True)], "Ligne 1 : décimales invalide"),
+    ([_ligne(decimales=True)], "Ligne 1 : décimales invalides"),
     ([_ligne(cas=[{"contient": ["a"], "phrase": "p"}] * 7)], "Ligne 1 : cas invalide"),
     ([_ligne(), _ligne(), _ligne(cas=[{"contient": ["a"], "phrase": "p"},
                                       {"contient": ["a"], "phrase": ""}])],
