@@ -617,3 +617,118 @@ async def test_ws_acquitter_ne_ferme_pas_une_contrainte(hass, freezer, hass_ws_c
     await hass.async_block_till_done()
     assert centrale.alerteur.ouvertes(publiques=False) == []
     assert not [e for e in centrale.journal.lire(avec_masques=True) if e.masque]
+
+
+LIGNE_TEMPERATURE = {
+    "entite": "sensor.salon",
+    "phrase": "Il fait {valeur} degrés au salon.",
+}
+
+
+async def test_ws_informations_refusees_non_admin(
+    hass, freezer, hass_ws_client, hass_read_only_access_token
+):
+    await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    client = await ouvrir(hass, hass_ws_client, hass_read_only_access_token)
+    for commande in ("informations", "apercu_informations", "enregistrer_informations"):
+        donnees = (
+            {}
+            if commande == "informations"
+            else {"mode": "lignes", "lignes": [], "modele": ""}
+        )
+        reponse = await client.envoyer(commande, **donnees)
+        assert not reponse["success"]
+        assert reponse["error"]["code"] == "unauthorized"
+
+
+async def test_ws_informations_valeurs_par_defaut(hass, freezer, hass_ws_client):
+    await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    client = await ouvrir(hass, hass_ws_client)
+    reponse = await client.envoyer("informations")
+    assert reponse["result"] == {"mode": "lignes", "lignes": [], "modele": ""}
+
+
+async def test_ws_apercu_informations_lignes(hass, freezer, hass_ws_client):
+    await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    hass.states.async_set("sensor.salon", "21.5")
+    client = await ouvrir(hass, hass_ws_client)
+    reponse = await client.envoyer(
+        "apercu_informations",
+        mode="lignes",
+        lignes=[LIGNE_TEMPERATURE, {"entite": "sensor.salon", "phrase": ""}, "bizarre"],
+        modele="",
+    )
+    resultat = reponse["result"]
+    assert resultat["texte"] == "Il fait 21,5 degrés au salon."
+    assert resultat["lignes"][0] == {
+        "valeur": "21,5",
+        "phrase": "Il fait 21,5 degrés au salon.",
+        "erreur": None,
+    }
+    assert resultat["lignes"][1]["erreur"] == "phrase_vide"
+    assert resultat["lignes"][2]["erreur"] == "entite_invalide"
+
+
+async def test_ws_apercu_informations_expert(hass, freezer, hass_ws_client):
+    await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    client = await ouvrir(hass, hass_ws_client)
+    reponse = await client.envoyer(
+        "apercu_informations", mode="expert", lignes=[], modele="{{ 19 + 1 }}"
+    )
+    assert reponse["result"] == {"texte": "20"}
+    reponse = await client.envoyer(
+        "apercu_informations", mode="expert", lignes=[], modele="{{ 19 + }}"
+    )
+    assert reponse["success"]
+    assert "erreur" in reponse["result"] and "texte" not in reponse["result"]
+
+
+async def test_ws_enregistrer_informations(hass, freezer, hass_ws_client):
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    hass.states.async_set("sensor.salon", "21.5")
+    avant = dict(entree.options)
+    client = await ouvrir(hass, hass_ws_client)
+    reponse = await client.envoyer(
+        "enregistrer_informations",
+        mode="lignes",
+        lignes=[LIGNE_TEMPERATURE],
+        modele="",
+    )
+    assert reponse["success"]
+    await hass.async_block_till_done()
+    entree = hass.config_entries.async_get_entry(entree.entry_id)
+    assert entree.state is ConfigEntryState.LOADED
+    for cle in ("seuil_pile", "informations"):
+        assert entree.options[cle] == avant[cle]
+    relu = (await client.envoyer("informations"))["result"]
+    assert relu["mode"] == "lignes"
+    assert relu["lignes"][0]["entite"] == "sensor.salon"
+    assert (
+        entree.runtime_data.alerteur.texte_informations()
+        == "Il fait 21,5 degrés au salon."
+    )
+
+
+async def test_ws_enregistrer_informations_refuse(hass, freezer, hass_ws_client):
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    avant = copy.deepcopy(dict(entree.options))
+    client = await ouvrir(hass, hass_ws_client)
+    cas = [
+        ("lignes", [LIGNE_TEMPERATURE] * 13, "", "lignes_invalides"),
+        ("lignes", [], "", "lignes_invalides"),
+        ("expert", [], "{{ 19 + }}", "modele_invalide"),
+    ]
+    for mode, lignes, modele, code in cas:
+        reponse = await client.envoyer(
+            "enregistrer_informations", mode=mode, lignes=lignes, modele=modele
+        )
+        assert not reponse["success"]
+        assert reponse["error"]["code"] == code
+    await hass.async_block_till_done()
+    assert dict(entree.options) == avant
