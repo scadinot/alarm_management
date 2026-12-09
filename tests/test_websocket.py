@@ -720,15 +720,122 @@ async def test_ws_enregistrer_informations_refuse(hass, freezer, hass_ws_client)
     avant = copy.deepcopy(dict(entree.options))
     client = await ouvrir(hass, hass_ws_client)
     cas = [
-        ("lignes", [LIGNE_TEMPERATURE] * 13, "", "lignes_invalides"),
-        ("lignes", [], "", "lignes_invalides"),
-        ("expert", [], "{{ 19 + }}", "modele_invalide"),
+        ("lignes", [LIGNE_TEMPERATURE] * 13, "", "lignes_invalides", "12 lignes au plus."),
+        (
+            "lignes",
+            [],
+            "",
+            "lignes_invalides",
+            "Au moins une ligne est nécessaire en mode Lignes.",
+        ),
+        (
+            "lignes",
+            [{**LIGNE_TEMPERATURE, "phrase": ""}],
+            "",
+            "lignes_invalides",
+            "Ligne 1 : phrase invalide",
+        ),
+        ("expert", [], "{{ 19 + }}", "modele_invalide", None),
     ]
-    for mode, lignes, modele, code in cas:
+    for mode, lignes, modele, code, message in cas:
         reponse = await client.envoyer(
             "enregistrer_informations", mode=mode, lignes=lignes, modele=modele
         )
         assert not reponse["success"]
         assert reponse["error"]["code"] == code
+        if message is not None:
+            assert reponse["error"]["message"] == message
     await hass.async_block_till_done()
     assert dict(entree.options) == avant
+
+
+async def _enregistrer(hass, client, entree, **commande):
+    """Enregistre puis attend le rechargement ; rend la réponse et l'entrée relue."""
+    reponse = await client.envoyer("enregistrer_informations", **commande)
+    await hass.async_block_till_done()
+    return reponse, hass.config_entries.async_get_entry(entree.entry_id)
+
+
+async def test_ws_enregistrer_informations_garde_l_autre_mode_s_il_est_invalide(
+    hass, freezer, hass_ws_client
+):
+    """Seul le contenu du mode choisi est validé strictement ; celui de l'autre
+    mode n'est écrit que s'il est valide, sinon la valeur stockée reste. La
+    réponse est le triplet réellement enregistré."""
+    entree = await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    hass.states.async_set("sensor.salon", "21.5")
+    client = await ouvrir(hass, hass_ws_client)
+    reponse, entree = await _enregistrer(
+        hass, client, entree, mode="lignes", lignes=[LIGNE_TEMPERATURE], modele="{{ 1 }}"
+    )
+    assert reponse["result"] == {
+        "mode": "lignes",
+        "lignes": [LIGNE_TEMPERATURE],
+        "modele": "{{ 1 }}",
+    }
+
+    # Expert avec des lignes brouillon invalides : enregistré, lignes gardées.
+    reponse, entree = await _enregistrer(
+        hass,
+        client,
+        entree,
+        mode="expert",
+        lignes=[{"entite": "sensor.salon", "phrase": ""}],
+        modele="{{ 19 + 1 }}",
+    )
+    assert reponse["success"]
+    assert reponse["result"] == {
+        "mode": "expert",
+        "lignes": [LIGNE_TEMPERATURE],
+        "modele": "{{ 19 + 1 }}",
+    }
+    assert entree.options["informations_mode"] == "expert"
+    assert entree.options["informations_lignes"] == [LIGNE_TEMPERATURE]
+    assert entree.options["informations"] == "{{ 19 + 1 }}"
+    assert entree.runtime_data.alerteur.texte_informations() == "20"
+
+    # Lignes avec un Jinja brouillon invalide : enregistré, modèle gardé.
+    reponse, entree = await _enregistrer(
+        hass, client, entree, mode="lignes", lignes=[LIGNE_TEMPERATURE], modele="{{ 19 + }}"
+    )
+    assert reponse["success"]
+    assert reponse["result"]["modele"] == "{{ 19 + 1 }}"
+    assert entree.options["informations_mode"] == "lignes"
+    assert entree.options["informations"] == "{{ 19 + 1 }}"
+    assert (
+        entree.runtime_data.alerteur.texte_informations()
+        == "Il fait 21,5 degrés au salon."
+    )
+
+    # Expert avec un modèle vide : enregistré (le message dit alors qu'il n'y a rien).
+    reponse, entree = await _enregistrer(
+        hass, client, entree, mode="expert", lignes=[LIGNE_TEMPERATURE], modele=""
+    )
+    assert reponse["success"]
+    assert reponse["result"] == {
+        "mode": "expert",
+        "lignes": [LIGNE_TEMPERATURE],
+        "modele": "",
+    }
+    assert entree.options["informations_mode"] == "expert"
+    assert entree.options["informations"] == ""
+
+
+async def test_ws_apercu_informations_ligne_aberrante(hass, freezer, hass_ws_client):
+    """Une ligne aux types inattendus est signalée ; l'aperçu des autres reste."""
+    await installer(hass, personne("marie", "Marie", EMPREINTE_A))
+    await stabiliser(hass, freezer)
+    hass.states.async_set("sensor.salon", "21.5")
+    client = await ouvrir(hass, hass_ws_client)
+    reponse = await client.envoyer(
+        "apercu_informations",
+        mode="lignes",
+        lignes=[{**LIGNE_TEMPERATURE, "cas": ["pas un cas"]}, LIGNE_TEMPERATURE],
+        modele="",
+    )
+    assert reponse["success"]
+    resultat = reponse["result"]
+    assert resultat["texte"] == "Il fait 21,5 degrés au salon."
+    assert resultat["lignes"][0]["erreur"] == "ligne_invalide"
+    assert resultat["lignes"][1]["erreur"] is None

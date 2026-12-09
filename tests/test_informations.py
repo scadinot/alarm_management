@@ -7,11 +7,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import TemplateError
 
 from custom_components.alarm_management.informations import (
+    AU_MOINS_UNE_LIGNE,
     INFORMATIONS_ABSENTES,
     INFORMATIONS_EN_ERREUR,
     SCHEMA_LIGNES,
     RenduLigne,
     composer,
+    expliquer_refus,
     lecteur_hass,
     rendre_lignes,
     rendre_modele,
@@ -49,6 +51,8 @@ def test_trois_lignes_du_message_actuel():
 @pytest.mark.parametrize(("brut", "decimales", "attendu"), [
     ("87.46", 0, "87"), ("87.46", 1, "87,5"), (20.5, None, "20,5"), ("12", None, "12"),
     ("on", None, "on"), (True, None, "True"), ([1, 2], None, "[1, 2]"),
+    # Relecture finale : jamais de « -0 » lu au téléphone.
+    ("-0.3", 0, "0"), (-0.04, 1, "0,0"), ("-0.6", 0, "-1"),
 ])
 def test_mise_en_forme(brut, decimales, attendu):
     champs = {} if decimales is None else {"decimales": decimales}
@@ -134,10 +138,78 @@ def test_schema_strict():
         [_ligne(inconnue=1)],
         [_ligne(entite="pas une entité")],
         [{"phrase": "Ok"}],
+        # Relecture finale : booléen, phrases d'espaces, fin de ligne après l'entité.
+        [_ligne(decimales=True)],
+        [_ligne(phrase="   ")],
+        [_ligne(cas=[{"contient": ["a"], "phrase": " \t "}])],
+        [_ligne(entite="sensor.x\n")],
     ]
     for liste in invalides:
         with pytest.raises(vol.Invalid):
             SCHEMA_LIGNES(liste)
+
+
+def test_schema_garde_la_phrase_telle_quelle():
+    """La phrase est validée sur ``.strip()`` mais enregistrée sans changement."""
+    assert SCHEMA_LIGNES([_ligne(phrase=" Ok ")])[0]["phrase"] == " Ok "
+
+
+def test_decimales_booleen_traite_comme_absent():
+    assert une_ligne("2.5", decimales=True) == "2,5"
+
+
+def test_entite_suivie_d_un_saut_de_ligne_invalide():
+    rendu = rendre_lignes([_ligne(entite="sensor.x\n")], lire_depuis({}))
+    assert rendu == [RenduLigne(None, None, "entite_invalide")]
+
+
+def test_rendu_tolerant_d_une_ligne_aberrante():
+    """Une ligne aux types inattendus est signalée ; les autres sont lues."""
+    lignes = [
+        {"entite": "sensor.x", "phrase": "A {valeur}.", "cas": ["pas un cas"]},
+        {"entite": "sensor.x", "phrase": "B {valeur}.", "decimales": "x"},
+        {"entite": "sensor.x", "phrase": "C {valeur}.", "decimales": -1},
+        "pas une ligne",
+        {"entite": "sensor.x", "phrase": "D {valeur}."},
+    ]
+    lire = lire_depuis({("sensor.x", None): "1.5"})
+    rendu = rendre_lignes(lignes, lire)
+    invalide = RenduLigne(None, None, "ligne_invalide")
+    assert rendu == [
+        invalide,
+        RenduLigne("1,5", "B 1,5."),
+        invalide,
+        invalide,
+        RenduLigne("1,5", "D 1,5."),
+    ]
+    assert composer(lignes, lire) == "B 1,5. D 1,5."
+
+
+@pytest.mark.parametrize(("lignes", "attendu"), [
+    ([_ligne(phrase="")], "Ligne 1 : phrase invalide"),
+    ([_ligne(), _ligne(si_inconnu=3)], "Ligne 2 : si inconnu invalide"),
+    ([{"phrase": "Ok"}], "Ligne 1 : entité invalide"),
+    ([_ligne(attribut=1)], "Ligne 1 : attribut invalide"),
+    ([_ligne(decimales=7)], "Ligne 1 : décimales invalides"),
+    ([_ligne(cas=[{"contient": ["a"], "phrase": "p"}] * 7)], "Ligne 1 : cas invalide"),
+    ([_ligne(), _ligne(), _ligne(cas=[{"contient": ["a"], "phrase": "p"},
+                                      {"contient": ["a"], "phrase": ""}])],
+     "Ligne 3, cas 2 : phrase invalide"),
+    ([_ligne(cas=[{"contient": ["a", "x" * 301], "phrase": "p"}])],
+     "Ligne 1, cas 1 : contient invalide"),
+    ([_ligne(cas=["x"])], "Ligne 1, cas 1 invalide"),
+    (["x"], "Ligne 1 invalide"),
+    ([_ligne(inconnue=1)], "Ligne 1 : champ « inconnue » invalide"),
+    ([_ligne()] * 13, "12 lignes au plus."),
+])
+def test_expliquer_refus(lignes, attendu):
+    with pytest.raises(vol.Invalid) as refus:
+        SCHEMA_LIGNES(lignes)
+    assert expliquer_refus(refus.value) == attendu
+
+
+def test_message_sans_ligne():
+    assert AU_MOINS_UNE_LIGNE == "Au moins une ligne est nécessaire en mode Lignes."
 
 
 async def test_lecteur_hass_et_rendre_modele(hass: HomeAssistant):

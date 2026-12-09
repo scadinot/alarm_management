@@ -1469,6 +1469,44 @@ async def test_options_enregistrer_garde_les_lignes_du_panneau(hass, entree):
     assert entree.options["informations_lignes"] == [ligne]
 
 
+async def test_options_enregistrer_garde_le_modele_du_panneau(hass, entree):
+    """Relecture finale : « Valider et enregistrer » n'écrit le Jinja que s'il a
+    été changé pendant ce flux ; sinon celui que le panneau vient d'enregistrer
+    reste."""
+    entree.add_to_hass(hass)
+    alertes = {**ALERTES, "informations": entree.options["informations"]}
+    result = await _reglages(hass, entree, {"alertes": alertes}, enregistrer=False)
+    hass.config_entries.async_update_entry(
+        entree,
+        options={
+            **entree.options,
+            "informations_mode": "expert",
+            "informations": "Il fait {{ 1 }}.",
+        },
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "enregistrer"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entree.options["informations"] == "Il fait {{ 1 }}."
+    assert entree.options["informations_mode"] == "expert"
+    assert entree.options["sip_app"] == ALERTES["sip_app"]
+
+
+async def test_options_enregistrer_ecrit_le_modele_change_dans_le_flux(hass, entree):
+    """Changé pendant le flux, le Jinja du flux l'emporte sur celui de l'entrée."""
+    entree.add_to_hass(hass)
+    result = await _reglages(hass, entree, {"alertes": dict(ALERTES)}, enregistrer=False)
+    hass.config_entries.async_update_entry(
+        entree, options={**entree.options, "informations": "Panneau {{ 1 }}."}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "enregistrer"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entree.options["informations"] == ALERTES["informations"]
+
+
 def test_libelle_informations_mode_expert():
     from pathlib import Path
 

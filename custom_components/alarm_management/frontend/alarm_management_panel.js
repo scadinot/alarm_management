@@ -31,6 +31,8 @@ const CODE_MAX = 12;
 const OUBLI_CODE_MS = 30 * 1000;
 // Centrale absente (entrée déchargée) : nouvel essai d'abonnement.
 const RELANCE_MS = 10 * 1000;
+// Carte d'informations fermée : le texte lu maintenant est recalculé chaque minute.
+const RAFRAICHIR_INFOS_MS = 60 * 1000;
 // Message d'informations (touche 5) : limites du schéma de l'intégration.
 const MAX_LIGNES = 12;
 const MAX_CAS = 6;
@@ -38,6 +40,7 @@ const MAX_TEXTE = 300;
 const ERREURS_LIGNE = {
   entite_invalide: 'Entité à choisir (forme domaine.objet).',
   phrase_vide: 'Phrase à écrire.',
+  ligne_invalide: 'Ligne invalide.',
 };
 
 /* ------------------------------------------------------------- formats */
@@ -187,6 +190,7 @@ class AlarmManagementPanel extends HTMLElement {
     this._apercu = null; // { texte } ou { erreur }
     this._resultatsLignes = new WeakMap(); // ligne du brouillon -> { valeur, phrase, erreur }
     this._attenteApercu = null;
+    this._minuterieInfos = null; // recalcul du texte lu maintenant, carte fermée
     this._jetonInfos = 0;
     this._jetonApercu = 0;
     // Reconnexion à HA : l'ancien abonnement est mort avec l'ancienne connexion. Son
@@ -229,8 +233,14 @@ class AlarmManagementPanel extends HTMLElement {
     this._connecte = true;
     this._minuterie = setInterval(() => this._decompter(), 1000);
     this._abonner();
-    // Retour sur le panneau : l'aperçu annulé au départ est refait.
-    if (this._infosDemandees && this._estAdmin()) this._demanderApercu();
+    // Retour sur le panneau : carte ouverte, l'aperçu annulé au départ est refait ;
+    // carte fermée, le message enregistré est relu (il a pu changer entre-temps).
+    if (this._infosDemandees && this._estAdmin()) {
+      if (this._infos) this._demanderApercu();
+      else if (!this._chargementInfos) this._lireInformations(false);
+    }
+    clearInterval(this._minuterieInfos);
+    this._minuterieInfos = setInterval(() => this._rafraichirInformations(), RAFRAICHIR_INFOS_MS);
   }
 
   disconnectedCallback() {
@@ -241,6 +251,8 @@ class AlarmManagementPanel extends HTMLElement {
     this._oublierCodeAlerte();
     clearTimeout(this._attenteApercu);
     this._attenteApercu = null;
+    clearInterval(this._minuterieInfos);
+    this._minuterieInfos = null;
   }
 
   /* --------------------------------------------------------- données */
@@ -304,12 +316,14 @@ class AlarmManagementPanel extends HTMLElement {
       this._forcer = null;
       this._oublierCode();
       this._rendre();
+      this._rendreBlocage();
       return;
     }
     this._etat = etat;
     this._recu = Date.now();
     this._indispo = null;
     this._rendre();
+    this._rendreBlocage();
     this._chargerJournal();
     // Message d'informations illisible au chargement (centrale absente) : relu
     // quand la centrale revient.
@@ -546,6 +560,20 @@ class AlarmManagementPanel extends HTMLElement {
     this._calculerApercu();
   }
 
+  // Minuterie du panneau affiché : carte fermée, le texte lu maintenant suit les
+  // valeurs des entités sans geste de l'utilisateur.
+  _rafraichirInformations() {
+    if (!this._infos && !this._chargementInfos && this._infosEnregistrees) this._calculerApercu();
+  }
+
+  // « Enregistrer » recharge l'intégration (sirène coupée, appel raccroché) :
+  // impossible tant qu'une alerte est ouverte, que l'alarme est déclenchée ou
+  // qu'un délai d'entrée court.
+  _enregistrementBloque() {
+    const e = this._etat;
+    return !!(e && ((e.alertes || []).length || e.etat === 'triggered' || e.etat === 'pending'));
+  }
+
   // Aperçu après une courte pause : une frappe rapide ne fait qu'une demande.
   _demanderApercu() {
     clearTimeout(this._attenteApercu);
@@ -581,28 +609,28 @@ class AlarmManagementPanel extends HTMLElement {
   }
 
   async _enregistrerInformations() {
-    if (!this._infos || this._enregistrement || !this._estAdmin()) return;
+    if (!this._infos || this._enregistrement || !this._estAdmin() || this._enregistrementBloque()) return;
     clearTimeout(this._attenteApercu);
     this._attenteApercu = null;
     const commande = this._versCommande(this._infos);
     this._enregistrement = true;
     this._avisInfos = null;
     this._rendreInformations();
-    let reussi = false;
+    let copie = null;
     try {
-      await this._hass.callWS({ type: 'alarm_management/enregistrer_informations', ...commande });
-      reussi = true;
+      const enregistre = await this._hass.callWS({ type: 'alarm_management/enregistrer_informations', ...commande });
+      // Copie locale : le triplet que le serveur a réellement enregistré (le
+      // contenu invalide de l'autre mode n'est pas écrit, l'ancien reste).
+      copie = this._versBrouillon(enregistre);
     } catch (e) {
-      // Erreur du schéma : la ligne fautive est nommée (data[0] : ligne 1).
-      const ligne = e && e.code === 'lignes_invalides' && /data\[(\d+)\]/.exec(texteErreur(e));
-      const ou = ligne ? ` (ligne ${Number(ligne[1]) + 1})` : '';
-      this._avisInfos = { type: 'erreur', texte: `Enregistrement refusé${ou} : ${texteErreur(e)}` };
+      // Message du serveur, en français, qui nomme la ligne (et le cas) en cause.
+      this._avisInfos = { type: 'erreur', texte: `Enregistrement refusé : ${texteErreur(e)}` };
     }
     this._enregistrement = false;
-    if (reussi) {
+    if (copie) {
       // L'intégration se recharge : le texte lu maintenant est recalculé à partir
       // de ce qui vient d'être enregistré, sans relire l'entrée en plein rechargement.
-      this._infosEnregistrees = this._versBrouillon(commande);
+      this._infosEnregistrees = copie;
       this._infos = null;
       this._avisInfos = { type: 'ok', texte: "Message d'informations enregistré." };
       this._rendreInformations('[data-action="infos-modifier"]');
@@ -1060,8 +1088,19 @@ class AlarmManagementPanel extends HTMLElement {
         ${corps}
       </section>`;
     this._rendreApercu();
+    this._rendreBlocage();
     const cible = focus ? this.shadowRoot.querySelector(focus) : null;
     if (cible && !cible.disabled) cible.focus();
+  }
+
+  // Blocage de l'enregistrement, suivi à chaque état reçu sans redessiner la
+  // carte (la saisie en cours est gardée).
+  _rendreBlocage() {
+    const bloque = this._enregistrementBloque();
+    const bouton = this.shadowRoot.querySelector('[data-action="infos-enregistrer"]');
+    if (bouton) bouton.disabled = bloque;
+    const avis = this.shadowRoot.querySelector('.blocage-infos');
+    if (avis) avis.hidden = !bloque;
   }
 
   _rendreEditeur(avis) {
@@ -1096,6 +1135,7 @@ class AlarmManagementPanel extends HTMLElement {
           <h3>Aperçu</h3>
           <p class="apercu"></p>
           ${avis}
+          <p class="avis erreur blocage-infos" role="status" hidden>Enregistrement impossible pendant une alerte ou un déclenchement.</p>
           <div class="boutons">
             <button type="button" class="action principal" data-action="infos-enregistrer">Enregistrer</button>
             <button type="button" class="action" data-action="infos-annuler">Annuler</button>

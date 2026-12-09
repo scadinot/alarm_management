@@ -385,6 +385,7 @@ class AlarmManagementOptionsFlow(OptionsFlow):
     """
 
     _en_attente: dict[str, Any]
+    _modele_initial: str
 
     def _reglages(self) -> dict[str, Any]:
         """Réglages en attente, lus de l'entrée à la première page ouverte."""
@@ -392,6 +393,7 @@ class AlarmManagementOptionsFlow(OptionsFlow):
             options = copy.deepcopy(OPTIONS_PAR_DEFAUT)
             options.update(copy.deepcopy(dict(self.config_entry.options)))
             self._en_attente = options
+            self._modele_initial = options.get(CONF_INFORMATIONS) or ""
         return self._en_attente
 
     async def async_step_init(
@@ -462,6 +464,11 @@ class AlarmManagementOptionsFlow(OptionsFlow):
         for cle in (CONF_INFORMATIONS_MODE, CONF_INFORMATIONS_LIGNES):
             if cle in self.config_entry.options:
                 reglages[cle] = copy.deepcopy(self.config_entry.options[cle])
+        # Le modèle Jinja aussi s'enregistre depuis le panneau : celui du flux
+        # n'est écrit que si l'utilisateur l'a changé pendant ce flux.
+        modele = reglages.get(CONF_INFORMATIONS) or ""
+        if modele == self._modele_initial and CONF_INFORMATIONS in self.config_entry.options:
+            reglages[CONF_INFORMATIONS] = self.config_entry.options[CONF_INFORMATIONS]
         return self.async_create_entry(data=reglages)
 
     def _erreurs_alertes(self, alertes: dict[str, Any]) -> dict[str, str]:

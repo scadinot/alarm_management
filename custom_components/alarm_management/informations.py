@@ -28,7 +28,7 @@ MAX_LIGNES = 12
 MAX_TEXTE = 300
 MAX_CAS = 6
 MAX_CONTIENT = 6
-_FORMAT_ENTITE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+_FORMAT_ENTITE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")  # toujours en fullmatch
 _VALEURS_INCONNUES = ("unknown", "unavailable")
 
 
@@ -69,7 +69,10 @@ def _mettre_en_forme(brut: Any, decimales: int | None) -> str | None:
     if decimales is not None:
         if x is None:
             return None
-        return f"{round(x, decimales):.{decimales}f}".replace(".", ",")
+        arrondi = round(x, decimales)
+        if arrondi == 0:
+            arrondi = 0.0  # jamais « -0 » : -0.3 à 0 décimale se lit « 0 »
+        return f"{arrondi:.{decimales}f}".replace(".", ",")
     texte = str(brut)
     return texte.replace(".", ",") if x is not None else texte
 
@@ -84,28 +87,43 @@ def _phrase_retenue(ligne: dict[str, Any], valeur: str) -> str:
     return str(ligne.get("phrase") or "")
 
 
-def rendre_lignes(lignes: list[dict[str, Any]], lire: Lecteur) -> list[RenduLigne]:
-    """Rend chaque ligne ; une ligne en défaut est signalée sans bloquer les autres."""
+def _decimales(ligne: dict[str, Any]) -> int | None:
+    """Décimales demandées ; tout autre chose qu'un entier (booléen compris) : absent."""
+    decimales = ligne.get("decimales")
+    if isinstance(decimales, bool) or not isinstance(decimales, int):
+        return None
+    return decimales
+
+
+def _rendre_ligne(ligne: dict[str, Any], lire: Lecteur) -> RenduLigne:
+    entite = ligne.get("entite")
+    if not isinstance(entite, str) or not _FORMAT_ENTITE.fullmatch(entite):
+        return RenduLigne(None, None, "entite_invalide")
+    if not str(ligne.get("phrase") or "").strip():
+        return RenduLigne(None, None, "phrase_vide")
+    valeur = _mettre_en_forme(
+        lire(entite, ligne.get("attribut") or None), _decimales(ligne)
+    )
+    if valeur is None:
+        inconnu = str(ligne.get("si_inconnu") or "").strip()
+        return RenduLigne(None, inconnu or None)
+    phrase = _phrase_retenue(ligne, valeur).replace("{valeur}", valeur)
+    return RenduLigne(valeur, phrase or None)
+
+
+def rendre_lignes(lignes: list[Any], lire: Lecteur) -> list[RenduLigne]:
+    """Rend chaque ligne ; une ligne en défaut est signalée sans bloquer les autres.
+
+    Rendu tolérant (brouillon de l'aperçu) : une ligne aux types inattendus
+    (pas un objet, cas qui n'est pas un objet, décimales hors limites…) donne
+    l'erreur ``ligne_invalide`` au lieu de faire échouer tout le message.
+    """
     rendu: list[RenduLigne] = []
     for ligne in lignes:
-        entite = ligne.get("entite")
-        if not isinstance(entite, str) or not _FORMAT_ENTITE.match(entite):
-            rendu.append(RenduLigne(None, None, "entite_invalide"))
-            continue
-        if not str(ligne.get("phrase") or "").strip():
-            rendu.append(RenduLigne(None, None, "phrase_vide"))
-            continue
-        decimales = ligne.get("decimales")
-        valeur = _mettre_en_forme(
-            lire(entite, ligne.get("attribut") or None),
-            decimales if isinstance(decimales, int) else None,
-        )
-        if valeur is None:
-            inconnu = str(ligne.get("si_inconnu") or "").strip()
-            rendu.append(RenduLigne(None, inconnu or None))
-            continue
-        phrase = _phrase_retenue(ligne, valeur).replace("{valeur}", valeur)
-        rendu.append(RenduLigne(valeur, phrase or None))
+        try:
+            rendu.append(_rendre_ligne(ligne, lire))
+        except Exception:  # noqa: BLE001 - ligne aberrante : signalée, les autres sont lues
+            rendu.append(RenduLigne(None, None, "ligne_invalide"))
     return rendu
 
 
@@ -135,17 +153,38 @@ def rendre_modele(hass: HomeAssistant, modele: str) -> str:
     return str(rendu).strip() or INFORMATIONS_ABSENTES
 
 
+def _non_blanc(texte: str) -> str:
+    """Refuse une phrase faite d'espaces ; la garde telle quelle sinon."""
+    if not texte.strip():
+        raise vol.Invalid("phrase vide")
+    return texte
+
+
+def _entite(texte: str) -> str:
+    """Forme ``domaine.objet``, sur toute la chaîne (pas de saut de ligne final)."""
+    if not _FORMAT_ENTITE.fullmatch(texte):
+        raise vol.Invalid("entité invalide")
+    return texte
+
+
+def _sans_booleen(valeur: Any) -> Any:
+    """``True`` est un ``int`` pour Python : refusé comme nombre de décimales."""
+    if isinstance(valeur, bool):
+        raise vol.Invalid("booléen refusé")
+    return valeur
+
+
 _TEXTE = vol.All(str, vol.Length(max=MAX_TEXTE))
-_PHRASE = vol.All(str, vol.Length(min=1, max=MAX_TEXTE))
+_PHRASE = vol.All(str, vol.Length(min=1, max=MAX_TEXTE), _non_blanc)
 
 SCHEMA_LIGNES = vol.Schema(
     vol.All(
         [
             vol.Schema(
                 {
-                    vol.Required("entite"): vol.All(str, vol.Match(_FORMAT_ENTITE)),
+                    vol.Required("entite"): vol.All(str, _entite),
                     vol.Optional("attribut"): _TEXTE,
-                    vol.Optional("decimales"): vol.All(int, vol.Range(0, 3)),
+                    vol.Optional("decimales"): vol.All(_sans_booleen, int, vol.Range(0, 3)),
                     vol.Optional("cas"): vol.All(
                         [
                             vol.Schema(
@@ -167,3 +206,38 @@ SCHEMA_LIGNES = vol.Schema(
         vol.Length(max=MAX_LIGNES),
     )
 )
+
+# Refus de l'enregistrement en mode lignes, en français.
+AU_MOINS_UNE_LIGNE = "Au moins une ligne est nécessaire en mode Lignes."
+TROP_DE_LIGNES = f"{MAX_LIGNES} lignes au plus."
+_CHAMPS_INVALIDES = {
+    "entite": "entité invalide",
+    "attribut": "attribut invalide",
+    "decimales": "décimales invalides",
+    "phrase": "phrase invalide",
+    "si_inconnu": "si inconnu invalide",
+    "cas": "cas invalide",
+    "contient": "contient invalide",
+}
+
+
+def _champ_invalide(champ: Any) -> str:
+    return _CHAMPS_INVALIDES.get(champ, f"champ « {champ} » invalide")
+
+
+def expliquer_refus(err: vol.Invalid) -> str:
+    """Message d'un refus de ``SCHEMA_LIGNES`` (première erreur) : la ligne, le
+    cas et le champ en cause, numérotés à partir de 1. Un chemin vide ne vient
+    que de la limite du nombre de lignes (la commande impose déjà une liste)."""
+    chemin = list(err.path)
+    if not chemin or not isinstance(chemin[0], int):
+        return TROP_DE_LIGNES
+    ligne, reste = chemin[0] + 1, chemin[1:]
+    if not reste:
+        return f"Ligne {ligne} invalide"
+    if reste[0] == "cas" and len(reste) > 1 and isinstance(reste[1], int):
+        cas = reste[1] + 1
+        if len(reste) == 2:
+            return f"Ligne {ligne}, cas {cas} invalide"
+        return f"Ligne {ligne}, cas {cas} : {_champ_invalide(reste[2])}"
+    return f"Ligne {ligne} : {_champ_invalide(reste[0])}"

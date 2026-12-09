@@ -9,6 +9,7 @@ sur le panneau d'alarme de l'intégration (un administrateur l'a toujours).
 """
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import voluptuous as vol
@@ -31,7 +32,15 @@ from .const import (
     OPTIONS_PAR_DEFAUT,
 )
 from .droits import peut_commander
-from .informations import SCHEMA_LIGNES, composer, lecteur_hass, rendre_lignes, rendre_modele
+from .informations import (
+    AU_MOINS_UNE_LIGNE,
+    SCHEMA_LIGNES,
+    composer,
+    expliquer_refus,
+    lecteur_hass,
+    rendre_lignes,
+    rendre_modele,
+)
 from .machine import Mode
 from .stockage import Entree
 
@@ -386,14 +395,12 @@ def ws_apercu_informations(
         else:
             connection.send_result(msg["id"], {"texte": texte})
         return
+    # Rendu tolérant : une ligne aux types inattendus est signalée par
+    # `rendre_lignes` (« ligne_invalide »), les autres sont rendues.
     lignes = [ligne if isinstance(ligne, dict) else {} for ligne in msg["lignes"]]
     lire = lecteur_hass(hass)
-    try:
-        rendu = rendre_lignes(lignes, lire)
-        texte = composer(lignes, lire)
-    except Exception:  # brouillon aux types inattendus : refus, pas d'exception
-        _erreur(connection, msg["id"], LIGNES_INVALIDES)
-        return
+    rendu = rendre_lignes(lignes, lire)
+    texte = composer(lignes, lire)
     connection.send_result(
         msg["id"],
         {
@@ -420,35 +427,67 @@ async def ws_enregistrer_informations(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Enregistre le message d'informations dans les options (administrateur) ;
-    l'intégration se recharge à l'écriture."""
+    l'intégration se recharge à l'écriture.
+
+    Seul le contenu du mode choisi est validé strictement (refus sinon). Celui
+    de l'autre mode, brouillon de l'éditeur, n'est écrit que s'il passe sa propre
+    validation ; sinon la valeur déjà enregistrée reste. La réponse est le
+    triplet ``{mode, lignes, modele}`` réellement enregistré.
+    """
     if (entree := _entree(hass)) is None:
         _erreur(connection, msg["id"], PAS_DE_CENTRALE)
         return
-    try:
-        lignes = SCHEMA_LIGNES(msg["lignes"])
-    except vol.Invalid as err:
-        connection.send_error(msg["id"], LIGNES_INVALIDES, str(err))
-        return
-    if msg["mode"] == MODE_LIGNES and not lignes:
-        _erreur(connection, msg["id"], LIGNES_INVALIDES)
-        return
-    modele = msg["modele"]
-    if msg["mode"] == MODE_EXPERT and modele.strip():
+    mode = msg["mode"]
+    stockees = entree.options.get(
+        CONF_INFORMATIONS_LIGNES, OPTIONS_PAR_DEFAUT[CONF_INFORMATIONS_LIGNES]
+    )
+    stocke = entree.options.get(CONF_INFORMATIONS, "")
+    if mode == MODE_LIGNES:
         try:
-            Template(modele, hass).ensure_valid()
-        except TemplateError as err:
-            connection.send_error(msg["id"], MODELE_INVALIDE, str(err))
+            lignes = SCHEMA_LIGNES(msg["lignes"])
+        except vol.Invalid as err:
+            connection.send_error(msg["id"], LIGNES_INVALIDES, expliquer_refus(err))
             return
-    connection.send_result(msg["id"])
+        if not lignes:
+            connection.send_error(msg["id"], LIGNES_INVALIDES, AU_MOINS_UNE_LIGNE)
+            return
+        modele = msg["modele"] if _modele_valide(hass, msg["modele"]) else stocke
+    else:
+        modele = msg["modele"]
+        if modele.strip():
+            try:
+                Template(modele, hass).ensure_valid()
+            except TemplateError as err:
+                connection.send_error(msg["id"], MODELE_INVALIDE, str(err))
+                return
+        try:
+            lignes = SCHEMA_LIGNES(msg["lignes"])
+        except vol.Invalid:
+            lignes = stockees
+    lignes = copy.deepcopy(lignes)
+    connection.send_result(
+        msg["id"], {"mode": mode, "lignes": lignes, "modele": modele}
+    )
     hass.config_entries.async_update_entry(
         entree,
         options={
             **entree.options,
-            CONF_INFORMATIONS_MODE: msg["mode"],
+            CONF_INFORMATIONS_MODE: mode,
             CONF_INFORMATIONS_LIGNES: lignes,
             CONF_INFORMATIONS: modele,
         },
     )
+
+
+def _modele_valide(hass: HomeAssistant, modele: str) -> bool:
+    """Le modèle Jinja se compile (un modèle vide est valide)."""
+    if not modele.strip():
+        return True
+    try:
+        Template(modele, hass).ensure_valid()
+    except TemplateError:
+        return False
+    return True
 
 
 COMMANDES = (

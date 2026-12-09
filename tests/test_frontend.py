@@ -205,3 +205,53 @@ def test_panneau_informations_libelles():
         "Message d'informations enregistré.",
     ):
         assert libelle in js, libelle
+
+
+def test_panneau_informations_copie_locale_du_serveur():
+    """Relecture finale : la copie locale est le triplet que le serveur dit avoir
+    enregistré, pas la commande envoyée ; le message d'erreur vient du serveur
+    (déjà en français, ligne numérotée) et n'est pas complété par le panneau."""
+    js = JS.read_text(encoding="utf-8")
+    enregistrer = _methode(js, "_enregistrerInformations")
+    assert "const enregistre = await this._hass.callWS(" in enregistrer
+    assert "this._versBrouillon(enregistre)" in enregistrer
+    assert "this._versBrouillon(commande)" not in enregistrer
+    assert "data\\[" not in js
+    assert "Enregistrement refusé : ${texteErreur(e)}" in enregistrer
+
+
+def test_panneau_informations_ligne_invalide_traduite():
+    js = JS.read_text(encoding="utf-8")
+    assert "ligne_invalide: 'Ligne invalide.'" in js
+
+
+def test_panneau_informations_carte_fermee_rafraichie():
+    """Carte fermée : relue au retour sur le panneau, aperçu recalculé toutes
+    les 60 s tant que le panneau est affiché."""
+    js = JS.read_text(encoding="utf-8")
+    assert "const RAFRAICHIR_INFOS_MS = 60 * 1000;" in js
+    connecte = _methode(js, "connectedCallback")
+    assert "this._lireInformations(false)" in connecte
+    assert "setInterval(() => this._rafraichirInformations(), RAFRAICHIR_INFOS_MS)" in connecte
+    assert "clearInterval(this._minuterieInfos)" in _methode(js, "disconnectedCallback")
+    rafraichir = _methode(js, "_rafraichirInformations")
+    assert "!this._infos" in rafraichir and "this._calculerApercu()" in rafraichir
+    assert "Texte lu maintenant à la touche 5 :" in js
+
+
+def test_panneau_informations_enregistrement_bloque_pendant_une_alerte():
+    """« Enregistrer » recharge l'intégration (sirène coupée, appel raccroché) :
+    impossible pendant une alerte, un déclenchement ou un délai d'entrée."""
+    js = JS.read_text(encoding="utf-8")
+    assert "Enregistrement impossible pendant une alerte ou un déclenchement." in js
+    bloque = _methode(js, "_enregistrementBloque")
+    for indice in ("this._etat", ".alertes", "'triggered'", "'pending'"):
+        assert indice in bloque, indice
+    assert "this._enregistrementBloque()" in _methode(js, "_enregistrerInformations")
+    blocage = _methode(js, "_rendreBlocage")
+    assert "infos-enregistrer" in blocage and ".disabled" in blocage
+    # Mis à jour à chaque état reçu, sans redessiner la carte (saisie gardée).
+    sur_etat = _methode(js, "_surEtat")
+    assert "this._rendreBlocage()" in sur_etat
+    assert "_rendreInformations(" not in sur_etat
+    assert "this._rendreBlocage()" in _methode(js, "_rendreInformations")
