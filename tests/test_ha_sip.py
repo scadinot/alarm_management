@@ -146,7 +146,8 @@ def webhook_appel(appel: ServiceCall) -> str:
 
 
 def evenement(nom: str, internal_id: int = 7, **extra) -> dict:
-    """Charge d'un événement ha-sip-ng (essais du 07/12/2026)."""
+    """Charge d'un événement ha-sip-ng (champs listés par la spec § 3 ; la
+    forme de ``parsed_remote_uri`` n'est pas connue et n'est pas utilisée)."""
     return {
         "event": nom,
         "internal_id": internal_id,
@@ -315,7 +316,7 @@ async def test_meme_priorite_ordre_d_arrivee(hass, stdin, rappels, client):
 # --- Raccrochage de sécurité ---------------------------------------------------
 
 
-async def test_raccrochage_securite(hass, freezer, stdin, rappels):
+async def test_raccrochage_securite(hass, freezer, stdin, rappels, client):
     telephone = await demarre(hass, rappels)
     telephone.appeler("k1", "a", NUMERO_A, "m", 2)
     telephone.appeler("k1", "b", NUMERO_B, "m", 2)
@@ -341,6 +342,9 @@ async def test_raccrochage_securite(hass, freezer, stdin, rappels):
     ((message, cle),) = rappels.journal
     assert cle == "k1" and "Raccrochage de sécurité" in message
     assert NUMERO_A not in message and message.endswith("01")
+    # La fin tardive du premier appel (jamais vu) n'est pas prise pour celle de B.
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 40))
+    assert len(rappels.issues) == 1 and telephone.occupe is True
 
 
 async def test_raccrochage_securite_apres_decroche(hass, freezer, stdin, rappels, client):
@@ -411,10 +415,16 @@ async def test_annulation_raccroche_l_appel_en_cours(hass, stdin, rappels, clien
         ("dial", sip(NUMERO_B)),
     ]
     assert rappels.issues == []  # retiré, pas d'issue (jamais re-entrant)
-    # Ses événements tardifs ne touchent plus à rien.
+    # Ses événements tardifs ne touchent plus à rien : ni sur son webhook…
     await poster(hass, client, ident, evenement("dtmf_digit", digit="1"))
-    assert rappels.touches == []
-    assert telephone.instantane()["contact"] == "b"
+    # … ni sur le global, où son identifiant n'a jamais été vu.
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 21))
+    assert rappels.ordre == []
+    assert telephone.occupe is True and telephone.instantane()["contact"] == "b"
+    # Le webhook de B le lie à son identifiant.
+    await poster(hass, client, webhook_appel(stdin[2]), evenement("call_established", 22))
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 22, digit="1"))
+    assert rappels.touches == [("k1", "b")]
 
 
 async def test_annulation_ne_coupe_pas_l_au_revoir(hass, stdin, rappels, client):
@@ -498,7 +508,7 @@ async def test_charge_illisible_ignoree(hass, stdin, rappels, client):
 # --- Démarrage, arrêt ----------------------------------------------------------
 
 
-async def test_redemarrage_pendant_appel(hass, stdin, rappels):
+async def test_redemarrage_pendant_appel(hass, freezer, stdin, rappels, client):
     telephone = nouveau(hass, rappels)
     # Une alerte demandée avant la fin du démarrage attend dans la file.
     telephone.appeler("k2", "b", NUMERO_B, "m", 2)
@@ -512,6 +522,13 @@ async def test_redemarrage_pendant_appel(hass, stdin, rappels):
     assert rappels.issues == []
     ((message, cle),) = rappels.journal
     assert cle == "k1" and NUMERO_A not in message
+    # La fin de l'appel raccroché arrive sur le global : elle ne libère pas B.
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 30))
+    assert rappels.ordre == [] and telephone.occupe is True
+    # Passé ce délai, le global seul lie de nouveau l'appel en cours.
+    await avancer(hass, freezer, 20)
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 31, digit="1"))
+    assert rappels.touches == [("k2", "b")]
 
 
 async def test_redemarrage_ligne_libre(hass, stdin, rappels):

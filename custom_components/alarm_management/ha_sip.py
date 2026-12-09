@@ -40,6 +40,7 @@ from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 
@@ -52,6 +53,11 @@ MENU_TIMEOUT = 60
 MESSAGE_ACQUITTE = "Alerte acquittée. Au revoir."
 # Mémoire des appels terminés (leurs doublons tardifs sur le webhook global).
 MEMOIRE = 200
+# Après le raccrochage d'un appel dont l'identifiant est inconnu (aucun
+# événement reçu), ses derniers événements peuvent encore arriver sur le
+# webhook global : l'appel suivant n'y adopte aucun identifiant pendant ce
+# délai (son propre webhook le lie quand même).
+DELAI_ORPHELIN = 15
 
 
 def _identifiant(donnees: Mapping[str, Any]) -> Any:
@@ -122,6 +128,7 @@ class TelephoneSip:
         self._securite: CALLBACK_TYPE | None = None
         self._webhooks: set[str] = set()
         self._termines: deque[Any] = deque(maxlen=MEMOIRE)
+        self._orphelin_jusqu_a = 0.0  # voir DELAI_ORPHELIN
         # Les commandes partent une à une, dans l'ordre.
         self._verrou = asyncio.Lock()
         self._demarre = False
@@ -138,6 +145,7 @@ class TelephoneSip:
             numero = appel_en_cours.get("numero")
             cle = appel_en_cours.get("cle")
             if isinstance(numero, str) and numero:
+                self._noter_orphelin()
                 await self._async_commande(self._commande("hangup", numero))
                 if isinstance(cle, str) and cle:
                     self._journaliser(
@@ -191,8 +199,8 @@ class TelephoneSip:
         self._file = [a for a in self._file if not vise(a)]
         appel = self._en_cours
         if appel is not None and vise(appel) and not appel.acquitte and not self._arrete:
-            self._journaliser(f"Appel vers {masquer(appel.numero)} raccroché : annulé", cle)
             self._raccrocher(appel)
+            self._journaliser(f"Appel vers {masquer(appel.numero)} raccroché : annulé", cle)
 
     def _suivant(self) -> None:
         """Compose l'appel suivant si la ligne est libre."""
@@ -226,6 +234,8 @@ class TelephoneSip:
 
     def _raccrocher(self, appel: _Appel) -> None:
         """``hangup`` (envoyé avant toute commande suivante), ligne libérée."""
+        if appel.internal_id is None:
+            self._noter_orphelin()
         self._entry.async_create_task(
             self._hass,
             self._async_commande(self._commande("hangup", appel.numero)),
@@ -311,10 +321,10 @@ class TelephoneSip:
         appel = self._en_cours
         if appel is None or self._arrete:
             return
+        self._raccrocher(appel)
         self._journaliser(
             f"Raccrochage de sécurité de l'appel vers {masquer(appel.numero)}", appel.cle
         )
-        self._raccrocher(appel)
         self._issue(appel, "sans_touche" if appel.decroche else "sans_reponse")
 
     def _annuler_securite(self) -> None:
@@ -377,6 +387,8 @@ class TelephoneSip:
             if appel.internal_id is None:
                 if ident in self._termines:
                     return  # doublon tardif d'un appel terminé
+                if self._maintenant() < self._orphelin_jusqu_a:
+                    return  # peut-être l'appel raccroché sans identifiant connu
                 appel.internal_id = ident  # premier événement de l'appel
             elif appel.internal_id != ident:
                 return  # un autre appel
@@ -415,6 +427,13 @@ class TelephoneSip:
             case "call_disconnected":
                 self._liberer(appel)
                 self._issue(appel, "sans_touche")
+
+    def _noter_orphelin(self) -> None:
+        self._orphelin_jusqu_a = self._maintenant() + DELAI_ORPHELIN
+
+    @staticmethod
+    def _maintenant() -> float:
+        return dt_util.utcnow().timestamp()
 
     def _changement(self) -> None:
         if self._sur_changement is not None:
