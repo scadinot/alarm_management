@@ -10,6 +10,7 @@ illisible, l'alerte n'est due qu'après 15 min.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import timedelta
@@ -27,6 +28,7 @@ _LOGGER = logging.getLogger(__name__)
 DELAI_DEFAUT = 300.0  # app arrêtée ou ligne non enregistrée : alerte après 5 min
 DELAI_ILLISIBLE = 900.0  # état illisible : alerte après 15 min
 PERIODE_LECTURE = 60.0
+DELAI_LECTURE_APP = 10.0  # réponse du Supervisor attendue au plus
 
 ENREGISTRE = "registered"
 ETATS_DEFAUT_LIGNE = ("unregistered", "failed")
@@ -98,17 +100,21 @@ class EtatChaine:
 
 
 async def etat_app(hass: HomeAssistant, slug: str) -> bool | None:
-    """L'app est-elle démarrée ? ``None`` si le Supervisor est indisponible ou
-    l'app inconnue. Ne lève jamais."""
+    """L'app est-elle démarrée ? Demandé au Supervisor à chaque lecture : le
+    cache de ``get_addons_info`` n'est rafraîchi que si des entités Supervisor
+    le demandent, et garde « started » si le Supervisor tombe. ``None`` si le
+    Supervisor est indisponible ou trop lent, ou l'app inconnue. Ne lève jamais."""
     try:
-        from homeassistant.components.hassio import get_addons_info
+        from homeassistant.components.hassio import get_supervisor_client
 
-        info = get_addons_info(hass).get(slug)
-    except Exception:  # noqa: BLE001 - Supervisor absent ou pas prêt : illisible
+        async with asyncio.timeout(DELAI_LECTURE_APP):
+            info = await get_supervisor_client(hass).addons.addon_info(slug)
+    except Exception:  # noqa: BLE001 - Supervisor absent, en erreur ou lent : illisible
         return None
-    if not info:
+    etat = getattr(info, "state", None)
+    if etat is None:
         return None
-    return info.get("state") == "started"
+    return str(getattr(etat, "value", etat)) == "started"
 
 
 class SurveillanceChaine:

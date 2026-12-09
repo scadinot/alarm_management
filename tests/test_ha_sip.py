@@ -4,7 +4,9 @@ file d'appels, priorité, corrélation, raccrochage de sécurité, redémarrage,
 et branchement sur l'Alerteur. Aucun vrai appel."""
 from __future__ import annotations
 
+import asyncio
 import re
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -149,14 +151,23 @@ def webhook_appel(appel: ServiceCall) -> str:
     return appel.data["input"]["webhook_to_call"]["call_disconnected"]
 
 
-def evenement(nom: str, internal_id: int = 7, numero: str | None = NUMERO_A, **extra) -> dict:
+def evenement(
+    nom: str,
+    internal_id: int = 7,
+    numero: str | None = NUMERO_A,
+    dialogue: str | None = None,
+    **extra,
+) -> dict:
     """Charge d'un événement ha-sip-ng (champs listés par la spec § 3 ; la
-    forme exacte de ``parsed_remote_uri`` n'est pas connue : URI SIP ici)."""
+    forme exacte de ``parsed_remote_uri`` n'est pas connue : URI SIP ici).
+    ``call_id`` (``dialogue``) : propre à l'appel ; par défaut, déduit de
+    ``internal_id`` (dans ha-sip-ng, l'URI appelée, la même d'un appel à
+    l'autre vers un même numéro)."""
     donnees = {
         "event": nom,
         "internal_id": internal_id,
         "call_direction": "outgoing",
-        "call_id": f"appel-{internal_id}",
+        "call_id": dialogue if dialogue is not None else f"appel-{internal_id}",
         "sip_account": 1,
         **extra,
     }
@@ -166,13 +177,19 @@ def evenement(nom: str, internal_id: int = 7, numero: str | None = NUMERO_A, **e
 
 
 def entrant(
-    nom: str = "incoming_call", internal_id: int = 12, appelant: str | None = NUMERO_A, **extra
+    nom: str = "incoming_call",
+    internal_id: int = 12,
+    appelant: str | None = NUMERO_A,
+    dialogue: str | None = None,
+    **extra,
 ) -> dict:
     """Charge d'un événement d'appel entrant, dans la forme relevée sur la
-    vraie installation (``parsed_caller`` au format ``0033…``)."""
+    vraie installation (``parsed_caller`` au format ``0033…``). ``call_id``
+    (``dialogue``) : propre à l'appel ; par défaut, déduit de ``internal_id``."""
     donnees = {
         "event": nom,
         "internal_id": internal_id,
+        "call_id": dialogue if dialogue is not None else f"entrant-{internal_id}",
         "call_direction": "incoming",
         "sip_account": 1,
         **extra,
@@ -513,7 +530,7 @@ async def test_global_seul_route_vers_l_appel_en_cours(hass, stdin, rappels, cli
     telephone.appeler("k1", "a", NUMERO_A, "m", 2)
     await hass.async_block_till_done()
     await poster(hass, client, GLOBAL, evenement("call_established", 9))
-    # Un événement d'un autre appel sortant (autre internal_id) : ignoré.
+    # Un événement d'un autre appel sortant (autre call_id) : ignoré.
     await poster(hass, client, GLOBAL, evenement("dtmf_digit", 4, digit="1"))
     assert rappels.ordre == []
     await poster(hass, client, GLOBAL, evenement("dtmf_digit", 9, digit="1"))
@@ -565,6 +582,54 @@ async def test_global_sans_numero_ignore(hass, stdin, rappels, client):
     await poster(hass, client, GLOBAL, evenement("call_disconnected", 60, None))
     await poster(hass, client, GLOBAL, evenement("dtmf_digit", 60, "", digit="1"))
     assert rappels.ordre == [] and telephone.occupe is True
+
+
+async def test_global_sans_call_id_ignore(hass, stdin, rappels, client):
+    """Sans ``call_id``, un événement global n'est rattaché à aucun appel."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    for nom, extra in (("call_established", {}), ("dtmf_digit", {"digit": "1"})):
+        donnees = evenement(nom, **extra)
+        del donnees["call_id"]
+        await poster(hass, client, GLOBAL, donnees)
+    assert rappels.ordre == [] and telephone.occupe is True
+
+
+async def test_global_rappel_du_meme_numero_adopte(hass, stdin, rappels, client):
+    """Un second appel vers le même numéro garde le même ``internal_id`` (l'URI
+    appelée) mais reçoit un autre ``call_id`` : le global le lie."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, evenement("call_established", 7))
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 7))
+    assert rappels.issues == [("k1", "a", "sans_touche")]
+
+    telephone.appeler("k2", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 7, dialogue="appel-7b", digit="1"))
+    assert rappels.touches == [("k2", "a")]
+
+
+async def test_evenement_tardif_n_acquitte_pas_l_appel_suivant(hass, stdin, rappels, client):
+    """Le second appel vers le même numéro est lié par son propre webhook ; une
+    touche 1 tardive du premier (même ``internal_id``, ancien ``call_id``)
+    arrivée sur le global n'acquitte pas la nouvelle alerte."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await poster(hass, client, GLOBAL, evenement("call_established", 7))
+    await poster(hass, client, GLOBAL, evenement("call_disconnected", 7))
+
+    telephone.appeler("k2", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    second = webhook_appel(stdin[-1])
+    await poster(hass, client, second, evenement("call_established", 7, dialogue="appel-7b"))
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 7, digit="1"))
+    assert rappels.touches == [] and telephone.instantane()["cle"] == "k2"
+    await poster(hass, client, GLOBAL, evenement("dtmf_digit", 7, dialogue="appel-7b", digit="1"))
+    assert rappels.touches == [("k2", "a")]
 
 
 async def test_evenement_entrant_non_route(hass, stdin, rappels, client):
@@ -669,15 +734,17 @@ async def test_redemarrage_hangup_reussi_inscrit_raccroche(hass, stdin, rappels)
 
 
 async def test_entrant_persiste_puis_raccroche_au_redemarrage(hass, stdin, rappels, client):
-    """Un appel entrant décroché figure dans l'instantané (son internal_id) ;
-    au démarrage suivant, il reçoit un hangup avant que la file parte."""
+    """Un appel entrant décroché figure dans l'instantané (son internal_id et
+    son call_id) ; si son raccrochage à l'arrêt échoue, il reçoit un hangup au
+    démarrage suivant, avant que la file parte."""
     changements: list[int] = []
     telephone = await demarre(hass, rappels, sur_changement=lambda: changements.append(1))
     await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_A))
-    assert telephone.instantane() == {"entrant": 12} and changements
+    assert telephone.instantane() == {"entrant": 12, "dialogue": "entrant-12"} and changements
+    with patch.object(telephone, "_async_commande", AsyncMock(return_value=False)):
+        await telephone.async_arreter()
     instantane = telephone.instantane()
-    await telephone.async_arreter()
-    assert telephone.instantane() == {"entrant": 12}
+    assert instantane == {"entrant": 12, "dialogue": "entrant-12"}
 
     autres = Rappels()
     second = nouveau(hass, autres)
@@ -720,8 +787,13 @@ async def test_arret_desenregistre_les_webhooks(hass, stdin, rappels, client):
     await hass.async_block_till_done()
     ident = webhook_appel(stdin[0])
     await telephone.async_arreter()
-    # L'appel en cours reste dans l'instantané (raccroché au prochain démarrage).
-    assert telephone.instantane() == {"numero": NUMERO_A, "cle": "k1", "contact": "a"}
+    # L'appel en cours est raccroché tout de suite (une désactivation n'a pas
+    # de démarrage suivant) : rien ne reste dans l'instantané.
+    assert commandes(stdin) == [("dial", sip(NUMERO_A)), ("hangup", sip(NUMERO_A))]
+    assert telephone.instantane() is None
+    assert rappels.journal == [
+        ("Appel interrompu par l'arrêt de l'intégration, raccroché (•••••••••••01)", "k1")
+    ]
     await poster(hass, client, ident, evenement("dtmf_digit", digit="1"))
     await poster(hass, client, GLOBAL, evenement("dtmf_digit", digit="1"))
     assert rappels.ordre == []
@@ -741,7 +813,55 @@ async def test_arret_annule_le_raccrochage_de_securite(hass, freezer, stdin, rap
     await hass.async_block_till_done()
     await telephone.async_arreter()
     await avancer(hass, freezer, 120)
-    assert commandes(stdin) == [("dial", sip(NUMERO_A))]
+    # Le seul hangup est celui de l'arrêt.
+    assert commandes(stdin) == [("dial", sip(NUMERO_A)), ("hangup", sip(NUMERO_A))]
+
+
+async def test_arret_raccrochage_en_echec_garde_l_instantane(hass, stdin, rappels):
+    """Raccrochage refusé à l'arrêt : l'appel reste dans l'instantané (raccroché
+    au prochain démarrage), sans entrée « raccroché »."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    with patch.object(telephone, "_async_commande", AsyncMock(return_value=False)):
+        await telephone.async_arreter()
+    assert telephone.instantane() == {"numero": NUMERO_A, "cle": "k1", "contact": "a"}
+    assert rappels.journal == []
+
+
+async def test_arret_raccrochage_trop_lent_garde_l_instantane(hass, stdin, rappels):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+
+    async def lente(_donnees):
+        await asyncio.sleep(3600)
+
+    with (
+        patch.object(telephone, "_async_commande", lente),
+        patch("custom_components.alarm_management.ha_sip.DELAI_RACCROCHAGE_ARRET", 0.01),
+    ):
+        await telephone.async_arreter()
+    assert telephone.instantane() == {"numero": NUMERO_A, "cle": "k1", "contact": "a"}
+
+
+async def test_arret_dial_pas_encore_parti_ne_part_plus(hass, stdin, rappels):
+    """Un dial demandé juste avant l'arrêt ne part plus après le hangup."""
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await telephone.async_arreter()
+    await hass.async_block_till_done()
+    assert commandes(stdin) == [("hangup", sip(NUMERO_A))]
+    assert rappels.issues == []
+
+
+async def test_arret_deux_fois_un_seul_raccrochage(hass, stdin, rappels):
+    telephone = await demarre(hass, rappels)
+    telephone.appeler("k1", "a", NUMERO_A, "m", 2)
+    await hass.async_block_till_done()
+    await telephone.async_arreter()
+    await telephone.async_arreter()
+    assert commandes(stdin) == [("dial", sip(NUMERO_A)), ("hangup", sip(NUMERO_A))]
 
 
 async def test_sans_webhook_global(hass, stdin, rappels, client):
@@ -834,7 +954,8 @@ async def test_entrant_connu_decroche_menu(hass, stdin, rappels, client):
     assert rappels.ordre == []
     # L'appel entrant n'est pas un appel d'alerte, mais il est persisté (raccroché
     # au prochain démarrage) par son internal_id.
-    assert telephone.occupe is False and telephone.instantane() == {"entrant": 12}
+    assert telephone.occupe is False
+    assert telephone.instantane() == {"entrant": 12, "dialogue": "entrant-12"}
 
     # Les textes sont lus à chaque décroché.
     await poster(hass, client, ident, entrant("call_disconnected", 12))
@@ -986,18 +1107,41 @@ async def test_entrant_decroche_en_echec_libere_la_ligne(hass, rappels, client):
 
 
 async def test_entrant_sans_identifiant_ignore(hass, stdin, rappels, client):
-    """Seul l'``internal_id`` sert à ``answer`` : un ``call_id`` ne le remplace pas."""
+    """Il faut l'``internal_id`` (pour ``answer``) et le ``call_id`` (pour la
+    corrélation) : sans l'un ou l'autre, l'appel n'est pas décroché."""
     await demarre(hass, rappels)
-    donnees = entrant()
-    del donnees["internal_id"]
-    await poster(hass, client, GLOBAL, donnees)
-    await poster(hass, client, GLOBAL, donnees | {"call_id": "appel-12"})
+    for champ in ("internal_id", "call_id"):
+        donnees = entrant()
+        del donnees[champ]
+        await poster(hass, client, GLOBAL, donnees)
     assert stdin == [] and rappels.journal == []
 
 
+async def test_entrant_rappel_du_meme_numero_decroche(hass, stdin, rappels, client):
+    """L'appelant rappelle aussitôt : même ``internal_id`` (son URI), autre
+    ``call_id`` : un nouvel appel, décroché, pas un doublon."""
+    telephone = await demarre(hass, rappels)
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 12))
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))  # doublon tardif
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, dialogue="entrant-12b"))
+    assert commandes(stdin) == [("answer", 12), ("answer", 12)]
+    # La fin tardive du premier appel ne libère pas le second.
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 12))
+    assert telephone.instantane() == {"entrant": 12, "dialogue": "entrant-12b"}
+
+
+async def test_entrant_arret_avant_le_decroche(hass, stdin, rappels):
+    """Un answer pas encore parti à l'arrêt ne part plus : seul le hangup part."""
+    telephone = await demarre(hass, rappels)
+    telephone._evenement_entrant(entrant(internal_id=12))
+    await telephone.async_arreter()
+    await hass.async_block_till_done()
+    assert commandes(stdin) == [("hangup", 12)]
+
+
 async def test_entrant_meme_identifiant_apres_le_delai(hass, freezer, stdin, rappels, client):
-    """ha-sip-ng redémarré reprend sa numérotation : passé le délai des
-    doublons, le même ``internal_id`` est un nouvel appel."""
+    """Passé le délai des doublons, un ``call_id`` déjà vu est oublié."""
     await demarre(hass, rappels)
     await poster(hass, client, GLOBAL, entrant(internal_id=1))
     await poster(hass, client, GLOBAL, entrant("call_disconnected", 1))
@@ -1016,7 +1160,12 @@ async def test_entrant_arret_annule_le_raccrochage_de_securite(
     await poster(hass, client, GLOBAL, entrant(internal_id=12))
     await telephone.async_arreter()
     await avancer(hass, freezer, 400)
-    assert commandes(stdin) == [("answer", 12)]
+    # Le seul hangup est celui de l'arrêt.
+    assert commandes(stdin) == [("answer", 12), ("hangup", 12)]
+    assert rappels.journal[-1] == (
+        "Appel entrant interrompu par l'arrêt de l'intégration, raccroché",
+        None,
+    )
 
 
 # --- Branchement sur l'Alerteur --------------------------------------------------

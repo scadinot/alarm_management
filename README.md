@@ -230,7 +230,7 @@ Une personne sans service de notification passe directement à l'appel ; une per
 
 **Personne dans la cascade** : si aucune personne de rang 1 ou plus n'a de notification ni d'appel, l'alerte n'est envoyée à personne. Elle est inscrite au journal (« Aucune personne dans la cascade ») et une **notification persistante** de Home Assistant le signale (pour une contrainte, seulement une entrée masquée du journal).
 
-Une alerte de cascade ouverte **survit à un redémarrage** de Home Assistant : elle reprend où elle en était, et une échéance passée pendant l'arrêt est exécutée aussitôt. Le minuteur et le rattrapage des échéances attendent la fin du démarrage de Home Assistant. Un appel noté « en cours » reçoit un `hangup` au redémarrage ; les appels du rang en cours qui n'avaient pas abouti (en file, ou celui qui vient d'être raccroché) sont **redemandés**.
+Une alerte de cascade ouverte **survit à un redémarrage** de Home Assistant : elle reprend où elle en était, et une échéance passée pendant l'arrêt est exécutée aussitôt. Le minuteur et le rattrapage des échéances attendent la fin du démarrage de Home Assistant. Un appel en cours reçoit un `hangup` au déchargement de l'intégration, ou au redémarrage s'il n'a pas pu être raccroché ; les appels du rang en cours qui n'avaient pas abouti (en file, ou celui qui vient d'être raccroché) sont **redemandés**.
 
 ### Acquittement
 
@@ -263,7 +263,7 @@ Un service `notify.*` au choix (facultatif, de préférence un canal indépendan
 
 ### Surveillance de la chaîne
 
-- **App ha-sip-ng démarrée** : lue auprès du Supervisor toutes les minutes.
+- **App ha-sip-ng démarrée** : demandée au Supervisor toutes les minutes (son état réel, pas une copie en cache) ; un Supervisor qui ne répond pas en 10 s rend l'état illisible.
 - **Ligne enregistrée** : le capteur d'enregistrement choisi dans les options doit valoir `registered` ; `unregistered` ou `failed` sont des défauts ; absent, `unknown` ou `unavailable` est **illisible**. Après un redémarrage de Home Assistant, ce capteur n'existe plus jusqu'au réenregistrement suivant de l'app (jusqu'à 10 min).
 - L'entité **Chaîne d'alerte opérationnelle** vaut `on` si l'app est démarrée et la ligne enregistrée, `off` si l'une est en défaut, et **indisponible** si l'enregistrement est illisible : jamais « opérationnelle » sans preuve.
 - Une **alerte de chaîne** part après 5 min de défaut, ou après **15 min** d'enregistrement illisible, puis « Chaîne d'alerte rétablie » au retour. Le compte court depuis le début du défaut, même si son genre change (ligne non enregistrée, puis capteur illisible…) : 5 min si un vrai défaut (app arrêtée, ligne non enregistrée) a été lu, 15 min sinon ; **une seule alerte** par période de défaut, puis une seule « rétablie ».
@@ -296,7 +296,8 @@ L'intégration pilote ha-sip-ng par `hassio.addon_stdin` (`dial`, `answer`, `han
 - **Raccrochage de sécurité** après *sonnerie* + *durée maximale* (30 s + 60 s par défaut), même si aucun événement n'arrive : aucun appel ne reste ouvert indéfiniment.
 - Issue inscrite au journal : acquitté (touche 1), terminé sans touche 1, pas de réponse, échec. Un échec d'appel d'un téléphone configuré n'arrête pas la cascade et ouvre une alerte de chaîne. Le journal ne cite jamais un numéro en clair.
 - Sans téléphone configuré (app, domaine SIP ou webhook vide), **aucun appel n'est passé** : voir [Surveillance de la chaîne](#surveillance-de-la-chaîne).
-- Au redémarrage, l'appel noté en cours (d'alerte ou entrant) reçoit un `hangup` ; le journal dit « raccroché » si la commande est passée, « raccrochage impossible » sinon.
+- Au déchargement de l'intégration (rechargement, désactivation, suppression), l'appel en cours (d'alerte ou entrant) reçoit un `hangup`, et un appel pas encore composé ou décroché ne part plus. Si ce raccrochage échoue, l'appel est noté en cours et reçoit un `hangup` au redémarrage suivant ; le journal dit « raccroché » si la commande est passée, « raccrochage impossible » sinon.
+- Les événements de ha-sip-ng sont rattachés à leur appel par leur `call_id`, propre à chaque appel : une touche 1 tardive d'un appel précédent vers le même numéro n'acquitte pas la nouvelle alerte, et un appelant qui rappelle aussitôt est décroché de nouveau.
 
 ### Appel entrant et menu vocal
 

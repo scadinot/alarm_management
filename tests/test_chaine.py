@@ -3,14 +3,18 @@
 l'app est patchée (``etat_app``) : aucun Supervisor."""
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohasupervisor import SupervisorError, SupervisorNotFoundError
+from aiohasupervisor.models import AddonState
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import async_mock_service
 
-from custom_components.alarm_management.chaine import EtatChaine
+from custom_components.alarm_management.chaine import EtatChaine, etat_app
 from custom_components.alarm_management.const import DOMAIN
 from test_alerteur import contact
 from test_centrale import BAIE, avancer, capteur, installer, stabiliser
@@ -268,3 +272,64 @@ async def test_supervisor_indisponible_alerte_apres_15_min(hass, freezer):
         await minutes(hass, freezer, 420)
     assert [a.data["message"] for a in services["secours"]] == [MSG_ILLISIBLE]
     assert hass.states.get(entite(hass, entree)).state == "unavailable"
+
+
+# --- Lecture de l'app au Supervisor ----------------------------------------------
+
+CLIENT = "homeassistant.components.hassio.get_supervisor_client"
+
+
+def client_supervisor(**addon_info) -> MagicMock:
+    client = MagicMock()
+    client.addons.addon_info = AsyncMock(**addon_info)
+    return client
+
+
+@pytest.mark.parametrize(
+    ("etat", "attendu"),
+    [
+        (AddonState.STARTED, True),
+        (AddonState.STOPPED, False),
+        (AddonState.STARTUP, False),
+        (AddonState.ERROR, False),
+    ],
+)
+async def test_etat_app_demande_au_supervisor(hass, etat, attendu):
+    """L'état vient d'``addon_info`` à chaque lecture, jamais du cache de
+    ``get_addons_info`` (qui peut garder « started »)."""
+    client = client_supervisor(return_value=SimpleNamespace(state=etat))
+    with (
+        patch(CLIENT, return_value=client),
+        patch(
+            "homeassistant.components.hassio.get_addons_info",
+            return_value={SLUG: {"state": "started"}},
+        ),
+    ):
+        assert await etat_app(hass, SLUG) is attendu
+        assert await etat_app(hass, SLUG) is attendu
+    assert client.addons.addon_info.await_count == 2
+    client.addons.addon_info.assert_awaited_with(SLUG)
+
+
+@pytest.mark.parametrize(
+    "erreur", [SupervisorError("indisponible"), SupervisorNotFoundError("inconnue")]
+)
+async def test_etat_app_supervisor_en_erreur_illisible(hass, erreur):
+    with patch(CLIENT, return_value=client_supervisor(side_effect=erreur)):
+        assert await etat_app(hass, SLUG) is None
+
+
+async def test_etat_app_sans_supervisor_illisible(hass):
+    """Composant hassio absent : illisible, sans exception."""
+    assert await etat_app(hass, SLUG) is None
+
+
+async def test_etat_app_supervisor_trop_lent_illisible(hass):
+    async def lent(_slug):
+        await asyncio.sleep(3600)
+
+    with (
+        patch(CLIENT, return_value=client_supervisor(side_effect=lent)),
+        patch("custom_components.alarm_management.chaine.DELAI_LECTURE_APP", 0.01),
+    ):
+        assert await etat_app(hass, SLUG) is None

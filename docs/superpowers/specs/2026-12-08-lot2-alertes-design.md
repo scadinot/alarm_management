@@ -297,8 +297,10 @@ file), **pas** la sirène ni l'alarme.
   `dtmf_digit`, `call_disconnected`, `ring_timeout`. Tout événement reçu sur
   ce webhook appartient à cet appel. *Le constructeur vérifie* sur un vrai
   appel que `webhook_to_call` est bien honoré par ha-sip-ng 10.0-rc1 ; sinon,
-  repli sur le webhook global, l'appel en cours étant unique (`internal_id`
-  du premier événement).
+  repli sur le webhook global, l'appel en cours étant unique (`call_id`
+  du premier événement ; l'`internal_id` de ha-sip-ng est l'URI appelée,
+  réutilisée d'un appel à l'autre vers le même numéro, et ne sert qu'aux
+  commandes).
 - **Menu** de l'appel : message de l'alerte + « Appuyez sur 1 pour
   acquitter », `post_action: repeat_message`, choix `1` → « Alerte
   acquittée. Au revoir. » puis `hangup`.
