@@ -6,7 +6,7 @@
 
 Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la **centrale d'alarme** de la maison : modes **Absent**, **Nuit** et **Vacances**, délais de sortie et d'entrée, capteurs typés (ouvertures, mouvement, sabotage, fumée, fuite), codes par personne avec code sous contrainte, clavier et télécommandes Zigbee, sirène, journal et panneau latéral. L'état de l'alarme survit aux redémarrages.
 
-> **Version 0.1.1 : lot 1, la centrale, avec les niveaux de pile dans le panneau.** Les alertes à distance (SMS, appels vocaux, cascade, acquittement), le menu vocal sur appel entrant et les compléments (caméras, éclairage, volets, annonces, carillon) arrivent dans les versions suivantes : voir la [feuille de route](ROADMAP.md). **Cette version ne prévient personne à distance** : elle ne sonne que la sirène et n'écrit que dans le journal, les événements et les notifications de proposition de mise en marche. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
+> **Version 0.2.0 : lot 2, les alertes.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.1**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
 
 ## Table des matières
 
@@ -19,6 +19,20 @@ Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la 
   - [Sous-entrée Capteur](#sous-entrée-capteur)
   - [Sous-entrée Télécommande](#sous-entrée-télécommande)
   - [Sous-entrée Clavier](#sous-entrée-clavier)
+- [Alertes](#alertes)
+  - [Catégories](#catégories)
+  - [Cascade](#cascade)
+  - [Acquittement](#acquittement)
+  - [Contrainte et invisibilité](#contrainte-et-invisibilité)
+  - [Service de secours](#service-de-secours)
+  - [Surveillance de la chaîne](#surveillance-de-la-chaîne)
+  - [Alertes en rodage](#alertes-en-rodage)
+  - [Notifications critiques sur iPhone](#notifications-critiques-sur-iphone)
+- [Téléphone](#téléphone)
+  - [Réglages de ha-sip-ng](#réglages-de-ha-sip-ng)
+  - [Appels d'alerte](#appels-dalerte)
+  - [Appel entrant et menu vocal](#appel-entrant-et-menu-vocal)
+- [Mise en service de la 0.2.0](#mise-en-service-de-la-020)
 - [Comportement](#comportement)
   - [États et modes](#états-et-modes)
   - [Délais et sirène](#délais-et-sirène)
@@ -54,12 +68,17 @@ Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la 
 - **Panique** depuis le clavier, une télécommande ou `alarm_control_panel.alarm_trigger`.
 - **Journal** de 90 jours (5 000 entrées au plus), **panneau latéral** « Alarme », état restauré au redémarrage.
 - **Mode rodage** : sirène inhibée, l'ancienne centrale reste en service et ses télécommandes sont suivies.
+- **Alertes** (0.2.0) : une alerte par catégorie (intrusion, incendie, fuite d'eau, panique, contrainte, défaut, maintenance, chaîne, mise en marche impossible), **cascade** de personnes par rang (notification critique, puis appel vocal), **acquittement** par la touche 1, le bouton de la notification, l'arrêt de l'alarme ou une action avec code.
+- **Appels vocaux** par l'app ha-sip-ng, un seul à la fois, avec raccrochage de sécurité ; **menu vocal sur appel entrant** en lecture seule.
+- **Surveillance de la chaîne d'alerte** (app ha-sip-ng démarrée, ligne SIP enregistrée) et **service de secours** (`notify` au choix) pour les alertes graves.
 
 ## Prérequis
 
 - Home Assistant **2026.3.0** ou plus récent.
 - Pour le clavier et les télécommandes Zigbee : l'intégration **ZHA**. Les capteurs sont de simples entités `binary_sensor` (ou `event`) : ils peuvent venir de n'importe quelle intégration.
-- Pour les propositions de mise en marche par notification : l'application mobile Home Assistant, avec un service `notify.mobile_app_*`.
+- Pour les propositions de mise en marche et les alertes par notification : l'application mobile Home Assistant, avec un service `notify.mobile_app_*`. Sur iPhone, les notifications critiques demandent une autorisation : voir [Notifications critiques sur iPhone](#notifications-critiques-sur-iphone).
+- Pour les appels vocaux et le menu entrant : l'app (ex-add-on) **ha-sip-ng**, installée et configurée avec votre compte SIP, et l'intégration Home Assistant **Supervisor** (`hassio`, présente avec Home Assistant OS).
+- Facultatif, pour le service de secours : un service `notify.*` de votre choix.
 
 ## Installation
 
@@ -96,21 +115,31 @@ Valeurs par défaut :
 | Automatismes | Marche Absent automatique après (0 = jamais) | 0 min |
 | Automatismes | Heure de mise en marche Nuit (vide = aucune) | vide |
 | Automatismes | À l'heure de nuit | Proposer la marche |
+| Alertes et téléphone | App ha-sip-ng (identifiant), domaine SIP, numéro de compte SIP, identifiant du webhook global, capteur d'enregistrement SIP | vides, compte 1 |
+| Alertes et téléphone | Service de notification de secours (`notify.*`) | aucun |
+| Alertes et téléphone | Délai avant le premier appel, délai avant la personne suivante | 120 s, 180 s |
+| Alertes et téléphone | Durée de sonnerie, durée maximale d'un appel d'alerte | 30 s, 60 s |
+| Alertes et téléphone | Durée maximale d'un appel entrant | 300 s |
+| Alertes et téléphone | Message d'informations du menu entrant (modèle Jinja) | vide |
 | Rodage | Mode rodage | **oui** |
 
 Les délais et durées vont de 0 à 3 600 s. Un mode désactivé n'accepte aucune mise en marche et n'a pas de capteur « Prête ».
+
+Section **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 600 s, la sonnerie de 10 à 120 s, la durée maximale d'un appel d'alerte de 20 à 300 s, celle d'un appel entrant de 60 à 1 800 s. Tant que l'app, le domaine SIP ou le webhook ne sont pas renseignés, les appels et le menu entrant sont désactivés et la chaîne d'alerte est indisponible ; **les notifications marchent quand même**. Le message d'informations est un modèle Jinja ; un modèle invalide est refusé à l'enregistrement. L'identifiant du webhook ne contient que des lettres, des chiffres, `-` et `_`.
 
 ### Sous-entrée Personne
 
 | Champ | Rôle |
 |---|---|
 | Nom | Titre de la sous-entrée, auteur affiché des commandes. |
-| Code | 4 à 12 chiffres. **Vide : contact à prévenir, sans droit de commande** (prévu pour les alertes du lot 2). Jamais ré-affiché ; à la modification, un champ vide garde le code actuel. |
+| Code | 4 à 12 chiffres. **Vide : contact à prévenir, sans droit de commande** (il peut entrer dans la cascade d'alertes). Jamais ré-affiché ; à la modification, un champ vide garde le code actuel. |
 | Code sous contrainte | Facultatif, doit différer du code. Voir [Code sous contrainte](#code-sous-contrainte). Case « Supprimer le code sous contrainte » à la modification. |
 | Peut arrêter l'alarme | Sinon la personne peut seulement mettre en marche. Toujours désactivé sans code. |
 | Personne liée | Entité `person.*` : sert à la mise en marche automatique (départ de tous, heure de nuit). |
-| Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche. |
-| Numéro de téléphone | Enregistré au format `0033…` (préparé pour les lots 2 et 3, sans effet en 0.1.0). |
+| Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
+| Numéro de téléphone | Enregistré au format `0033…` : numéro appelé par les alertes vocales, et numéro reconnu à l'appel entrant. |
+| Rang dans la cascade d'appels | **0 = hors cascade** (défaut : une personne n'entre dans la cascade que si on l'y met) ; 1 est prévenu en premier. Plusieurs personnes au même rang sont prévenues ensemble. |
+| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.1. |
 
 Deux personnes ne peuvent pas avoir le même code, ni un code égal au code maître d'un clavier.
 
@@ -165,6 +194,132 @@ Une télécommande se **reconfigure** (source, boutons, arrêt autorisé, pile) 
 
 Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reçoit aucun retour d'état. Un clavier se **reconfigure** depuis sa sous-entrée ; à la reconfiguration, le code maître laissé vide reste **inchangé** (il n'est jamais réaffiché).
 
+## Alertes
+
+Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.1** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
+
+### Catégories
+
+| Catégorie | Source | Traitement |
+|---|---|---|
+| Intrusion | déclenchement par un capteur | cascade |
+| Incendie | capteur toujours actif (fumée, CO, gaz, chaleur) | cascade |
+| Fuite d'eau | capteur toujours actif | cascade |
+| Panique | clavier, télécommande ou `alarm_trigger` | cascade |
+| Contrainte | code sous contrainte | cascade **silencieuse** |
+| Défaut | capteur injoignable, source de codes bloquée | notification + secours |
+| Maintenance | pile faible | notification |
+| Chaîne d'alerte | app ou ligne SIP en défaut, envoi en échec | notification + secours |
+| Mise en marche impossible | refus d'une marche demandée par une **télécommande** ou par l'**ancienne centrale** (rodage) | notification |
+
+Une alerte **« mise en marche impossible »** n'est envoyée que lorsque la personne ne voit pas le refus : un refus au panneau, au clavier ou par une action se voit déjà sur place. La mise en marche automatique garde sa propre notification. Le délai d'entrée (`pending`) n'ouvre pas d'alerte : il est fait pour qu'un occupant arrête.
+
+Une alerte « notification seule » (défaut, maintenance, mise en marche impossible, chaîne) est envoyée **aux personnes du premier rang** qui ont un service de notification, puis close aussitôt ; elle n'attend aucun acquittement. Les alertes d'un même capteur et d'une même catégorie ne se répètent pas plus d'une fois par heure.
+
+Une alerte de cascade reste **ouverte jusqu'à son acquittement**, même une fois la cascade terminée. Il n'y a **qu'une alerte de cascade ouverte par catégorie** : un nouveau déclenchement d'intrusion pendant que la cascade tourne s'ajoute à l'alerte (journal et détail) sans la relancer ; s'il arrive après la fin de la cascade, il la **relance complètement**.
+
+### Cascade
+
+Chaque personne a un **rang** et des **canaux** (voir [Sous-entrée Personne](#sous-entrée-personne)). Pour chaque rang, dans l'ordre :
+
+1. **notification** iPhone critique, avec le bouton « Acquitter », à chaque personne du rang ;
+2. **appel vocal** après le *délai avant le premier appel* (2 min par défaut) ;
+3. rang suivant après le *délai avant la personne suivante* (3 min par défaut, compté depuis la notification).
+
+Une personne sans service de notification passe directement à l'appel ; une personne sans téléphone n'a que la notification. La cascade fait le tour une fois ; sans acquittement, elle **recommence une fois**, puis s'arrête et l'inscrit au journal (« Cascade terminée sans acquittement »). L'alerte reste ouverte.
+
+Une alerte de cascade ouverte **survit à un redémarrage** de Home Assistant : elle reprend où elle en était, et une échéance passée pendant l'arrêt est exécutée aussitôt. Le minuteur et le rattrapage des échéances attendent la fin du démarrage de Home Assistant. Un appel noté « en cours » reçoit un `hangup` au redémarrage.
+
+### Acquittement
+
+L'acquittement arrête la cascade (notifications et appels à venir, appel en file), **pas** la sirène ni l'alarme.
+
+| Moyen | Condition |
+|---|---|
+| Touche **1** pendant un appel d'alerte | reçue sur le webhook de **cet** appel |
+| Bouton « Acquitter » de la notification | propre à **cette** alerte et à **cette** personne ; un bouton d'une alerte déjà close est ignoré |
+| Arrêt de l'alarme avec un code valide | toute alerte ouverte **sauf contrainte** |
+| Arrêt **sans code** par une télécommande autorisée à arrêter, ou par l'ancienne centrale en rodage | toute alerte ouverte **sauf contrainte** (« arrêtée par Télécommande SC ») |
+| Action `alarm_management.acknowledge` ou bouton du panneau, avec un code | code valide |
+
+**Un décroché n'acquitte jamais** : la messagerie d'un téléphone décroche d'elle-même. Seule la touche 1 compte. Après l'acquittement, une notification « Alerte … acquittée par X » part aux personnes déjà prévenues (et au secours si l'alerte y était allée), et les notifications en attente sont remplacées.
+
+### Contrainte et invisibilité
+
+Un code sous contrainte ouvre une alerte **silencieuse** : la personne qui l'a saisi est retirée de la cascade, aucune sirène, aucun envoi au service de secours (il pourrait aboutir sur son téléphone), aucun événement `alarm_management_*`. Elle ne s'acquitte que par une **autre** personne (touche 1, bouton, action avec son propre code) ; l'arrêt de l'alarme ne la ferme pas. Une fois close, ses entrées du journal sont démasquées.
+
+Si le code sous contrainte est saisi alors qu'une alerte est déjà ouverte (un intrus déclenche, puis force un occupant à arrêter), tout se passe sur place comme un arrêt normal : l'alerte apparaît acquittée par cette personne et ses notifications cessent. Mais la cascade **continue en silence** vers les autres personnes, fondue dans l'alerte de contrainte.
+
+**Limite à connaître.** L'intégration ne montre jamais une contrainte dans ses événements, ses entités, son panneau ni le journal d'activité de Home Assistant. Mais le **cœur de Home Assistant garde une trace technique des appels de service `notify`** (événement `call_service`, enregistreur) que les alertes utilisent pour prévenir les autres personnes : un administrateur qui irait la chercher pourrait la trouver. Voir aussi [Confidentialité des codes](#confidentialité-des-codes).
+
+### Service de secours
+
+Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. En 0.2.0, il tient la place des SMS en attendant la 0.2.1.
+
+### Surveillance de la chaîne
+
+- **App ha-sip-ng démarrée** : lue auprès du Supervisor toutes les minutes.
+- **Ligne enregistrée** : le capteur d'enregistrement choisi dans les options doit valoir `registered` ; `unregistered` ou `failed` sont des défauts ; absent, `unknown` ou `unavailable` est **illisible**. Après un redémarrage de Home Assistant, ce capteur n'existe plus jusqu'au réenregistrement suivant de l'app (jusqu'à 10 min).
+- L'entité **Chaîne d'alerte opérationnelle** vaut `on` si l'app est démarrée et la ligne enregistrée, `off` si l'une est en défaut, et **indisponible** si l'enregistrement est illisible : jamais « opérationnelle » sans preuve.
+- Une **alerte de chaîne** part après 5 min de défaut, ou après **15 min** d'enregistrement illisible, puis « Chaîne d'alerte rétablie » au retour.
+- Un envoi en échec (service `notify` en erreur, commande ha-sip-ng refusée) est inscrit au journal et ouvre une alerte de chaîne ; il **ne change pas** l'entité, qui ne reflète que l'app et la ligne. Pendant un défaut de chaîne, les appels sont tentés quand même.
+
+### Alertes en rodage
+
+Pendant le [rodage](#mode-rodage), la cascade ne va **qu'au premier rang** et chaque message commence par « [Rodage] ». **Les appels ont lieu** : c'est ce qu'il faut éprouver. La sirène reste inhibée.
+
+### Notifications critiques sur iPhone
+
+Les notifications d'alerte sont envoyées en niveau d'interruption `critical`. Pour qu'elles **sonnent même en mode silencieux ou Ne pas déranger**, l'iPhone doit **autoriser les alertes critiques pour l'application Home Assistant Companion** (Réglages, Notifications, Home Assistant, Alertes critiques). Sans cette autorisation, elles arrivent comme des notifications ordinaires.
+
+## Téléphone
+
+### Réglages de ha-sip-ng
+
+L'intégration pilote ha-sip-ng par `hassio.addon_stdin` (`dial`, `answer`, `hangup`). **Les réglages de l'app ne sont pas modifiés** : ils contiennent le mot de passe SIP, que vous seul saisissez.
+
+- Dans les options de l'intégration, section **Alertes et téléphone** : identifiant de l'app, domaine SIP, numéro de compte, capteur d'enregistrement, et **webhook global**. Pour ce dernier, **reprenez l'identifiant du webhook global déjà configuré dans ha-sip-ng** : l'intégration l'enregistre à la place de l'automatisation qui le portait. Home Assistant refuse deux destinataires pour un même webhook : voir l'[ordre de la mise en service](#mise-en-service-de-la-020).
+- La ligne OVH Découverte n'accepte **qu'un appel à la fois** : un appel entrant pendant un appel d'alerte trouve la ligne occupée.
+
+### Appels d'alerte
+
+- Numéro : celui de la personne, composé en `sip:<numéro>@<domaine SIP>`.
+- **File d'appels** : un seul appel à la fois ; les appels d'alertes plus graves (contrainte, panique, intrusion, incendie, fuite) passent devant. Un appel en file dont l'alerte est acquittée entre-temps est retiré.
+- Chaque appel reçoit son **webhook propre**, valable pour sa durée. Le webhook global ne sert qu'en complément : un événement d'appel sortant n'y est rattaché à l'appel en cours que si son numéro distant est celui qui a été composé.
+- **Menu** de l'appel : le message de l'alerte, puis « Appuyez sur 1 pour acquitter » ; la touche 1 répond « Alerte acquittée. Au revoir. » et raccroche.
+- **Raccrochage de sécurité** après *sonnerie* + *durée maximale* (30 s + 60 s par défaut), même si aucun événement n'arrive : aucun appel ne reste ouvert indéfiniment.
+- Issue inscrite au journal : acquitté (touche 1), terminé sans touche 1, pas de réponse, échec. Un échec d'appel n'arrête pas la cascade et ouvre une alerte de chaîne. Le journal ne cite jamais un numéro en clair.
+
+### Appel entrant et menu vocal
+
+Un appel entrant est traité si son numéro est celui d'une personne (comparé sur les 9 derniers chiffres) ; l'appel est alors décroché sur un menu **en lecture seule**. Un appelant inconnu n'est pas décroché ; le journal note « Appel entrant refusé » avec les 2 derniers chiffres seulement. Rien n'est décroché pendant un appel d'alerte ni pendant un autre appel entrant. Un appel entrant en cours retient la file d'appels d'alerte jusqu'à sa fin, au plus la *durée maximale d'un appel entrant* (5 min par défaut).
+
+Menu (numérotation conservée pour le lot 3) :
+
+| Touche | Lecture |
+|---|---|
+| **1** | état de l'alarme et dernier événement public (jamais une contrainte) |
+| **5** | informations maison : le modèle Jinja des options, rendu au décroché ; sinon « Aucune information configurée. » |
+| **0** | raccrocher |
+
+Ce menu change les numéros de l'ancien menu (1 batteries, 2 alarme, 3 température). À la mise en service, recopiez les textes batteries et température de l'automatisation actuelle dans le message d'informations : ils citent des entités de votre maison. **Aucune commande n'est possible par téléphone en 0.2.0** (ni marche, ni arrêt, ni acquittement : lot 3).
+
+## Mise en service de la 0.2.0
+
+**Respectez cet ordre.** L'automatisation `automation.menu_vocal_sur_appel_entrant` porte aujourd'hui le webhook de ha-sip-ng ; Home Assistant refuse deux destinataires pour un même webhook.
+
+1. **Mettre à jour** l'intégration par HACS (sans redémarrer tout de suite).
+2. **Supprimer** `automation.menu_vocal_sur_appel_entrant`, **avant** le redémarrage qui charge la 0.2.0.
+3. **Redémarrer** Home Assistant.
+4. **Régler** : dans les options, section **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours, message d'informations) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
+5. **Essayer**, en gardant le [mode rodage](#mode-rodage) actif au début :
+   - le menu entrant (appelez depuis un numéro connu : touches 1, 5 et 0) ;
+   - le bouton **Essai de la chaîne d'alerte** : notification et appel vers le premier rang, une fois en tapant 1, une fois sans répondre (messagerie) ;
+   - une alerte en rodage (messages « [Rodage] ») et le bouton « Acquitter » de la notification.
+6. **Seulement après ces essais réussis**, supprimer `script.appel_vocal`, devenu inutile.
+
+Si vous avez redémarré sans supprimer l'automatisation, supprimez-la puis rechargez l'intégration : le webhook se libère.
+
 ## Comportement
 
 ### États et modes
@@ -204,7 +359,7 @@ Une mise en marche est refusée si un capteur surveillé est ouvert, sauf s'il a
 
 Un code sous contrainte est un second code, personnel, à taper sous la menace. Pour la personne qui le tape, **il se comporte exactement comme un arrêt normal** : la sirène est coupée, l'état passe à `disarmed`, rien de différent n'apparaît au clavier, dans le panneau, dans les entités, ni parmi les événements. Il arrête même une personne qui n'a que le droit de marche.
 
-En coulisses, la centrale inscrit une entrée **masquée** au journal (« Arrêt sous contrainte », avec une clé d'alerte unique). Cette entrée n'est visible nulle part : ni dans le panneau, ni dans les entités, ni sur le bus d'événements, ni dans le journal d'activité de Home Assistant. **En version 0.1.0, aucune alerte n'est encore envoyée aux autres personnes** : c'est le rôle du lot 2 (cascade silencieuse, sans sirène). Ne comptez donc pas encore sur le code sous contrainte pour prévenir quelqu'un. Le code sous contrainte doit différer du code de la personne et de tous les autres codes.
+En coulisses, la centrale inscrit une entrée **masquée** au journal (« Arrêt sous contrainte », avec une clé d'alerte unique). Cette entrée n'est visible nulle part : ni dans le panneau, ni dans les entités, ni sur le bus d'événements, ni dans le journal d'activité de Home Assistant. Depuis la 0.2.0, ce code ouvre aussi une **alerte de contrainte silencieuse** vers les autres personnes de la cascade : voir [Contrainte et invisibilité](#contrainte-et-invisibilité). Le code sous contrainte doit différer du code de la personne et de tous les autres codes.
 
 ### Clavier et télécommandes
 
@@ -246,7 +401,8 @@ Activé par défaut. Pendant le rodage :
 
 - la **sirène est inhibée** : un déclenchement, une panique ou un essai sont seulement inscrits au journal (« Sirène inhibée (rodage) ») ; le clavier ne reçoit pas l'état déclenché (il sonnerait), les autres états lui sont renvoyés ;
 - une télécommande peut être marquée **Ancienne centrale** : ses commandes sont alors suivies (marche → Absent, arrêt **sans code**, panique) pour que la famille n'ait qu'un système à manipuler. Cet arrêt sans code et rejouable n'est acceptable que parce que, en rodage, l'intégration ne protège encore rien. **Dès que le rodage est coupé, ces commandes sont refusées** (inscrit au journal) ;
-- le panneau affiche « Rodage : sirène bridée ». Les alertes à distance du lot 2 seront, en rodage, envoyées à un seul destinataire.
+- le panneau affiche « Rodage : sirène bridée » ;
+- les alertes à distance ne vont **qu'au premier rang** de la cascade et chaque message commence par « [Rodage] » : voir [Alertes en rodage](#alertes-en-rodage).
 
 Sortie du rodage : décocher **Mode rodage** dans les options, une fois les capteurs Zigbee en place et la sirène essayée.
 
@@ -260,6 +416,9 @@ Un appareil **Alarme** regroupe :
 | `binary_sensor` « Prête — Absent / Nuit / Vacances » | Un par mode actif : `on` quand la marche serait acceptée maintenant (avec le délai de sortie du mode : en Nuit, une porte ouverte la bloque). Attribut `capteurs_bloquants`. |
 | `sensor` « Dernier événement » | Texte du dernier événement public (jamais l'alerte de contrainte). Attributs `type` et `horodatage`. |
 | `button` « Essai de sirène » | Fait sonner les sirènes 2 secondes. |
+| `sensor` « Alerte en cours » | Catégorie de l'alerte de cascade ouverte la plus grave, ou « Aucune ». Attributs : `ouverte_a`, `tour`, `rang`, `prevenus`. **Jamais une contrainte.** |
+| `binary_sensor` « Chaîne d'alerte opérationnelle » | `on` si l'app ha-sip-ng est démarrée et la ligne SIP enregistrée ; indisponible si l'enregistrement est illisible. |
+| `button` « Essai de la chaîne d'alerte » | Notification et appel d'essai (« Essai, appuyez sur 1 ») vers le premier rang de la cascade ; résultat au journal. |
 
 Les identifiants d'entité dépendent de la langue de Home Assistant à la création ; relevez-les dans **Paramètres, Appareils et services**.
 
@@ -271,6 +430,8 @@ Les identifiants d'entité dépendent de la langue de Home Assistant à la créa
 | `alarm_management.disarm` | `code` (obligatoire) | Arrête. |
 | `alarm_management.skip_delay` | aucun | Termine tout de suite le délai de sortie en cours (pas le délai d'entrée). Refusé tant qu'une porte « marche à la fermeture » ou un capteur à délai de sortie est ouvert : le délai continue. |
 | `alarm_management.test_siren` | aucun | Essai de sirène de 2 secondes ; refusé pendant une vraie sirène. |
+| `alarm_management.acknowledge` | `code` (obligatoire) | Acquitte les alertes ouvertes que la personne du code peut acquitter. |
+| `alarm_management.test_alert_chain` | `personne` (facultatif) | Essai de la chaîne d'alerte, vers la personne indiquée ou le premier rang. |
 
 Les actions `arm` et `disarm` lèvent une erreur explicite en cas de refus (code erroné, source bloquée, capteurs ouverts avec leur liste, mode inactif, droit d'arrêt absent…). Les actions standard du panneau `alarm_control_panel.*` passent par la même vérification. Appelées par un utilisateur, les actions `alarm_management.*` (`arm`, `disarm`, `skip_delay`, `test_siren`) demandent le **droit de contrôle** sur l'entité du panneau d'alarme (un administrateur l'a toujours) ; une automatisation ou un script sans utilisateur passe.
 
@@ -292,8 +453,9 @@ Publiés sur le bus, avec l'entité du panneau dans `entity_id` :
 | `alarm_management_sensor_fault` / `_sensor_restored` | `capteur`, `nom` |
 | `alarm_management_battery_low` | `capteur`, `appareil`, `nom`, `niveau` |
 | `alarm_management_wrong_code` | `source` seulement |
+| `alarm_management_alert_opened` / `_alert_acknowledged` / `_alert_closed` | catégorie, message, heure ; l'acquittement ajoute qui et comment. **Jamais pour une contrainte avant sa fermeture.** |
 
-Les valeurs de `capteur` sont des identifiants de sous-entrée. Il n'existe **aucun événement de contrainte**, volontairement.
+Les valeurs de `capteur` sont des identifiants de sous-entrée. Il n'existe **aucun événement de contrainte**, volontairement : les événements d'alerte ne sont jamais publiés pour une contrainte avant sa fermeture.
 
 ## Panneau latéral
 
@@ -302,8 +464,10 @@ Le panneau **Alarme** (icône bouclier) apparaît dans la barre latérale pour t
 - **État** : arrêtée, mise en marche, en marche (avec le mode), délai d'entrée, déclenchée ; compte à rebours des délais, auteur, dernier événement, bandeau de rodage.
 - **Commandes** : pavé de code. Arrêtée, un bouton par mode actif (le code est facultatif et indique qui met en marche) ; en marche, **Arrêter** (code obligatoire). Si des capteurs ouverts bloquent, une proposition de mise en marche forcée apparaît. La saisie du code est effacée à chaque envoi, et après 30 s d'inactivité.
 - **Capteurs** : niveau de pile de chaque capteur (en orange et suivi de « faible » sous le seuil, « — » sans pile), puis Ouvert, Exclu, Injoignable, Fermé. Au panneau, **seuls les administrateurs** peuvent exclure ou réintégrer un capteur et lancer l'**essai de sirène**. Mettre en marche ou arrêter depuis le panneau demande le **droit de contrôle** sur l'entité du panneau d'alarme : un compte en lecture seule est refusé (son code n'est pas examiné).
+- **Alerte en cours** : une carte apparaît tant qu'une alerte de cascade est ouverte (catégorie, heure, étapes, qui a été prévenu, appels et leur issue), avec un champ de code et le bouton **Acquitter**. Une contrainte n'y figure jamais.
+- **Chaîne d'alerte** : son état (opérationnelle, en défaut, indisponible) et le bouton **Essai de la chaîne**.
 - **Télécommandes et claviers** : une carte sous les capteurs, avec le nom et le niveau de pile de chaque appareil (en orange et suivi de « faible » sous le seuil, « — » sans pile) ; elle n'apparaît que s'il y en a.
-- **Journal** des 100 dernières entrées, filtrable par type (marche et arrêt, alertes, capteurs, codes, sirène, maintenance, système). Les entrées masquées (contrainte) n'y figurent jamais.
+- **Journal** des 100 dernières entrées, filtrable par type (marche et arrêt, alertes, notifications, appels, capteurs, codes, sirène, maintenance, système). Les entrées masquées (contrainte) n'y figurent jamais.
 
 Un « Centrale indisponible » qui dure une fraction de seconde pendant un rechargement de l'intégration est normal ; le panneau se reconnecte seul toutes les 10 s si la centrale est déchargée.
 
@@ -322,17 +486,21 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 - **Code dans une action ou le panneau** : le code passé à `alarm_management.arm` / `disarm` (et aux actions du panneau d'alarme) circule dans l'événement `call_service` et dans les traces d'automatisation, comme pour le panneau d'alarme natif de Home Assistant. Si vous le souhaitez, excluez aussi `call_service` du recorder, et **ne mettez jamais de code en clair dans une automatisation**.
 - **Journal de débogage** : si vous activez le niveau `debug` pour `homeassistant.components.websocket_api`, Home Assistant écrit chaque message reçu en entier dans son journal, **code du panneau compris**. Ne laissez pas ce niveau actif.
+- **Appels de service `notify`** : les notifications d'alerte, y compris celles d'une contrainte vers les autres personnes, passent par des appels de service que Home Assistant trace lui-même (événement `call_service`, enregistreur). Ils ne se voient ni dans le journal d'activité ni dans le panneau, mais un administrateur peut les retrouver. Voir [Contrainte et invisibilité](#contrainte-et-invisibilité).
 - Le **code maître ZHA** d'un clavier est conservé en clair dans l'entrée (c'est celui de ZHA, pas un code de personne).
 
 ## Limites connues
 
-- **Aucune alerte à distance en 0.1.0** : ni SMS, ni appel, ni notification d'intrusion, ni alerte de contrainte. La sirène, le journal, les événements et les entités sont les seuls signes. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
+- **Pas de SMS en 0.2.0** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.1 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
+- **Un seul appel à la fois** (ligne OVH Découverte) : un appel entrant pendant un appel d'alerte trouve la ligne occupée, et les appels d'alerte attendent la fin d'un appel entrant.
+- Le menu entrant est en **lecture seule** : pas de marche, d'arrêt ni d'acquittement par téléphone avant le lot 3.
+- Les **notifications critiques** ne sonnent en mode silencieux que si l'iPhone l'autorise pour l'application Companion.
+- **Contrainte** : invisible dans l'intégration, mais pas dans la trace technique des appels `notify` de Home Assistant (voir [Contrainte et invisibilité](#contrainte-et-invisibilité)).
 - **ZHA marque un appareil sur pile injoignable après environ 2 heures** de silence. Un capteur Zigbee sur pile qui s'endort ne devient donc `unavailable` qu'après ce délai, et le délai de surveillance de l'intégration (15 min par défaut) s'y ajoute : un capteur mort peut rester non signalé plus de 2 heures.
 - Les touches **panique, urgence et incendie** du clavier KEPZB-110 sont attendues en `zha_event` ; à vérifier sur l'appareil, sinon la panique au clavier n'atteint pas la centrale.
 - Réglez `alarm_failed_tries` dans les options d'alarme de ZHA pour que les codes faux au clavier ne déclenchent pas le panneau ZHA lui-même.
 - Une seule zone : la maison. Une seule instance.
 - Les télécommandes et les claviers se modifient en les supprimant puis en les recréant.
-- Le **code sous contrainte** n'envoie pas encore d'alerte (lot 2).
 - Une commande de **télécommande** refusée (marche avec un capteur ouvert, par exemple) n'a aucun retour sur la télécommande : seul le journal le dit.
 - Les **bips de délai** de sortie et d'entrée (sirène ou clavier), le **ton et le volume** de la sirène (spec § 5.6) ne sont pas faits en 0.1.0 : la sirène sonne avec ses réglages par défaut. Prévu avant la sortie du rodage ([ROADMAP](ROADMAP.md)).
 - L'état des sirènes (indisponible, pile) n'est pas surveillé : seul un appel en échec est journalisé. Faites un essai de sirène de temps en temps.
@@ -350,11 +518,15 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 | L'arrêt est refusé pour une personne | Elle n'a que le droit de marche : cochez « Peut arrêter l'alarme ». |
 | Une télécommande de l'ancienne centrale ne fait plus rien | Le rodage est coupé : ces commandes sont refusées (le journal l'indique). |
 | Le panneau ne se charge pas | Videz le cache du navigateur ; l'adresse du fichier du panneau porte la version. |
+| Le webhook de ha-sip-ng est refusé au chargement | `automation.menu_vocal_sur_appel_entrant` existe encore : supprimez-la, puis rechargez l'intégration. |
+| « Chaîne d'alerte opérationnelle » est indisponible | L'enregistrement SIP est illisible : vérifiez le capteur d'enregistrement choisi dans les options. Après un redémarrage, il réapparaît au réenregistrement suivant de l'app (jusqu'à 10 min). |
+| Aucun appel ne part | L'app, le domaine SIP et le webhook doivent être renseignés dans les options ; vérifiez que l'app ha-sip-ng est démarrée et la ligne enregistrée, et que la personne a un téléphone, le canal Appel et un rang supérieur à 0. |
+| La notification d'alerte ne sonne pas en silencieux | Autorisez les alertes critiques pour l'application Home Assistant Companion sur l'iPhone. |
 | Après un redémarrage, l'alarme ne réagit pas tout de suite | Normal : stabilisation de 30 s environ après le démarrage. |
 
 ## Feuille de route
 
-Voir [ROADMAP.md](ROADMAP.md) : alertes (lot 2), téléphone entrant (lot 3), compléments dont le carillon (lot 4).
+Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.1), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
 
 ## Changelog
 
