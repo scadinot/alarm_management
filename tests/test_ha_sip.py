@@ -644,10 +644,74 @@ async def test_redemarrage_sans_appel_valide(hass, stdin, rappels, appel_en_cour
 
 
 async def test_redemarrage_hangup_en_echec(hass, rappels):
-    """L'app injoignable au démarrage : rien ne casse, aucune issue."""
+    """L'app injoignable au démarrage : rien ne casse ; « raccrochage
+    impossible » inscrit (sans numéro en clair), pas « raccroché », et la file
+    repart."""
     assert await async_setup_component(hass, "webhook", {})
-    telephone = await demarre(hass, rappels, {"numero": NUMERO_A, "cle": "k1", "contact": "a"})
-    assert telephone.occupe is False and rappels.issues == []
+    telephone = nouveau(hass, rappels)
+    telephone.appeler("k2", "b", NUMERO_B, "m", 2)
+    await telephone.async_demarrer({"numero": NUMERO_A, "cle": "k1", "contact": "a"})
+    await hass.async_block_till_done()
+    ((message, cle),) = rappels.journal
+    assert cle == "k1"
+    assert message == "Appel interrompu par le redémarrage, raccrochage impossible (•••••••••••01)"
+    assert NUMERO_A not in message and NUMERO_A[-9:] not in message
+    # La file est repartie : l'appel de B a été tenté (en échec lui aussi).
+    assert rappels.issues == [("k2", "b", "echec")]
+    assert telephone.occupe is False
+
+
+async def test_redemarrage_hangup_reussi_inscrit_raccroche(hass, stdin, rappels):
+    await demarre(hass, rappels, {"numero": NUMERO_A, "cle": "k1", "contact": "a"})
+    assert rappels.journal == [
+        ("Appel interrompu par le redémarrage, raccroché (•••••••••••01)", "k1")
+    ]
+
+
+async def test_entrant_persiste_puis_raccroche_au_redemarrage(hass, stdin, rappels, client):
+    """Un appel entrant décroché figure dans l'instantané (son internal_id) ;
+    au démarrage suivant, il reçoit un hangup avant que la file parte."""
+    changements: list[int] = []
+    telephone = await demarre(hass, rappels, sur_changement=lambda: changements.append(1))
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_A))
+    assert telephone.instantane() == {"entrant": 12} and changements
+    instantane = telephone.instantane()
+    await telephone.async_arreter()
+    assert telephone.instantane() == {"entrant": 12}
+
+    autres = Rappels()
+    second = nouveau(hass, autres)
+    second.appeler("k2", "b", NUMERO_B, "m", 2)
+    await second.async_demarrer(instantane)
+    await hass.async_block_till_done()
+    assert commandes(stdin)[1:] == [("hangup", 12), ("dial", sip(NUMERO_B))]
+    assert autres.journal == [("Appel entrant interrompu par le redémarrage, raccroché", None)]
+    # Un incoming_call tardif de cet appel n'est pas décroché de nouveau.
+    await poster(hass, client, GLOBAL, entrant(internal_id=12, appelant=NUMERO_A))
+    assert [c for c in commandes(stdin) if c[0] == "answer"] == [("answer", 12)]
+
+
+async def test_entrant_fini_plus_dans_l_instantane(hass, stdin, rappels, client):
+    changements: list[int] = []
+    telephone = await demarre(hass, rappels, sur_changement=lambda: changements.append(1))
+    await poster(hass, client, GLOBAL, entrant(internal_id=12))
+    avant = len(changements)
+    await poster(hass, client, GLOBAL, entrant("call_disconnected", 12))
+    assert telephone.instantane() is None and len(changements) > avant
+
+
+@pytest.mark.parametrize("entrant_", [True, None, 1.5, [12]])
+async def test_redemarrage_entrant_illisible_ignore(hass, stdin, rappels, entrant_):
+    await demarre(hass, rappels, {"entrant": entrant_})
+    assert stdin == [] and rappels.journal == []
+
+
+async def test_redemarrage_entrant_hangup_en_echec(hass, rappels):
+    assert await async_setup_component(hass, "webhook", {})
+    await demarre(hass, rappels, {"entrant": 12})
+    assert rappels.journal == [
+        ("Appel entrant interrompu par le redémarrage, raccrochage impossible", None)
+    ]
 
 
 async def test_arret_desenregistre_les_webhooks(hass, stdin, rappels, client):
@@ -768,8 +832,9 @@ async def test_entrant_connu_decroche_menu(hass, stdin, rappels, client):
     # Journal en clair : un appel entrant ne relève d'aucune alerte.
     assert rappels.journal == [("Appel entrant de A", None)]
     assert rappels.ordre == []
-    # L'appel entrant n'est pas un appel d'alerte : rien à persister.
-    assert telephone.occupe is False and telephone.instantane() is None
+    # L'appel entrant n'est pas un appel d'alerte, mais il est persisté (raccroché
+    # au prochain démarrage) par son internal_id.
+    assert telephone.occupe is False and telephone.instantane() == {"entrant": 12}
 
     # Les textes sont lus à chaque décroché.
     await poster(hass, client, ident, entrant("call_disconnected", 12))

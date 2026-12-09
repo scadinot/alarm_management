@@ -32,9 +32,9 @@ n'est pas décroché (journal : ses 2 derniers chiffres seulement). Rien n'est
 décroché pendant un appel d'alerte ni pendant un autre appel entrant. L'appel
 entrant décroché retient la file jusqu'à sa fin (``call_disconnected``, sur
 son webhook ou sur le global avec son ``internal_id``, prise une seule fois) ou
-jusqu'à son raccrochage de sécurité (*durée maximale d'appel entrant*). Il ne
-figure pas dans l'instantané : un redémarrage n'a rien à raccrocher (l'appelant
-reste dans le menu, qui finit par « 0 » ou à son raccrochage).
+jusqu'à son raccrochage de sécurité (*durée maximale d'appel entrant*). Il
+figure dans l'instantané (son ``internal_id``) : au démarrage suivant, il reçoit
+un ``hangup`` avant que la file parte (la ligne n'est jamais tenue indéfiniment).
 """
 from __future__ import annotations
 
@@ -225,15 +225,28 @@ class TelephoneSip:
             self._suivant()
 
     async def _async_raccrocher_restaure(self, appel_en_cours: Mapping[str, Any]) -> None:
+        """``hangup`` de l'appel noté en cours avant l'arrêt ; « raccroché »
+        seulement si la commande est passée (jamais de numéro en clair)."""
+        if (entrant := _valide(appel_en_cours.get("entrant"))) is not None:
+            # Un incoming_call tardif de cet appel ne sera pas décroché.
+            self._noter_vu(entrant)
+            reussi = await self._async_commande(self._commande_entrante("hangup", entrant))
+            self._journaliser(
+                "Appel entrant interrompu par le redémarrage, "
+                + ("raccroché" if reussi else "raccrochage impossible"),
+                None,
+            )
+            return
         numero = appel_en_cours.get("numero")
         cle = appel_en_cours.get("cle")
         if not isinstance(numero, str) or not numero:
             return
         self._noter_orphelin()
-        await self._async_commande(self._commande("hangup", numero))
+        reussi = await self._async_commande(self._commande("hangup", numero))
         if isinstance(cle, str) and cle:
+            issue = "raccroché" if reussi else "raccrochage impossible"
             self._journaliser(
-                f"Appel interrompu par le redémarrage, raccroché ({masquer(numero)})", cle
+                f"Appel interrompu par le redémarrage, {issue} ({masquer(numero)})", cle
             )
 
     async def async_arreter(self) -> None:
@@ -252,11 +265,16 @@ class TelephoneSip:
     def occupe(self) -> bool:
         return self._en_cours is not None
 
-    def instantane(self) -> dict[str, str] | None:
+    def instantane(self) -> dict[str, Any] | None:
+        """Appel en cours, raccroché au prochain démarrage : l'appel d'alerte
+        (``numero``, ``cle``, ``contact``, forme inchangée depuis la 0.2.0) ou
+        l'appel entrant décroché (``entrant`` : son ``internal_id``)."""
         appel = self._en_cours
-        if appel is None:
-            return None
-        return {"numero": appel.numero, "cle": appel.cle, "contact": appel.contact}
+        if appel is not None:
+            return {"numero": appel.numero, "cle": appel.cle, "contact": appel.contact}
+        if self._entrant is not None:
+            return {"entrant": self._entrant.internal_id}
+        return None
 
     # ------------------------------------------------------------- file
 
@@ -608,6 +626,7 @@ class TelephoneSip:
             eager_start=False,
         )
         self._journaliser(f"Appel entrant de {nom}", None)
+        self._changement()  # persisté : raccroché au prochain démarrage
 
     def _appelant(self, numero: str) -> str | None:
         """Nom de la personne dont le numéro est ``numero`` (9 derniers chiffres)."""
@@ -634,6 +653,7 @@ class TelephoneSip:
         self._noter_vu(entrant.internal_id)
         self._entrant = None
         self._suivant()
+        self._changement()
 
     # ----------------------------------------------------------- événements
 

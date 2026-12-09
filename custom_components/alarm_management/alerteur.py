@@ -203,8 +203,8 @@ class Alerteur:
     def instantane(self) -> dict[str, Any]:
         return self._alertes.instantane()
 
-    def appel_en_cours(self) -> dict[str, str] | None:
-        """Appel d'alerte en cours (raccroché au prochain démarrage)."""
+    def appel_en_cours(self) -> dict[str, Any] | None:
+        """Appel en cours, d'alerte ou entrant (raccroché au prochain démarrage)."""
         return self.telephone.instantane() if self.telephone is not None else None
 
     def _creer_chaine(self, options: Mapping[str, Any]) -> SurveillanceChaine | None:
