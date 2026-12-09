@@ -35,7 +35,7 @@
 
 ---
 
-### Tâche 1 : module `informations.py`
+### Task 1: module `informations.py`
 
 **Files :**
 - Create : `custom_components/alarm_management/informations.py`
@@ -106,7 +106,7 @@ async def test_lecteur_hass_et_rendre_modele(hass):
 - [ ] **Étape 4 :** `pytest tests/test_informations.py tests/test_alerteur.py tests/test_ha_sip.py` → tout passe.
 - [ ] **Étape 5 :** commit `feat: calcul du message d'informations par lignes`.
 
-### Tâche 2 : options, migration, Alerteur, réglages
+### Task 2: options, migration, Alerteur, réglages
 
 **Files :**
 - Modify : `const.py` (`CONF_INFORMATIONS_MODE`, `CONF_INFORMATIONS_LIGNES`, `MODE_LIGNES`, `MODE_EXPERT`, défauts dans `OPTIONS_PAR_DEFAUT`), `__init__.py` (`async_migrate_entry`), `config_flow.py` (`MINOR_VERSION = 3`, `async_step_enregistrer`), `alerteur.py` (`texte_informations`), `strings.json`, `translations/en.json`, `translations/fr.json`
@@ -131,7 +131,7 @@ async def test_lecteur_hass_et_rendre_modele(hass):
 - [ ] **Étape 4 :** suite complète → tout passe.
 - [ ] **Étape 5 :** commit `feat: mode lignes du message d'informations et migration 1.3`.
 
-### Tâche 3 : commandes WebSocket
+### Task 3: commandes WebSocket
 
 **Files :**
 - Modify : `custom_components/alarm_management/websocket.py`
@@ -155,7 +155,7 @@ async def test_lecteur_hass_et_rendre_modele(hass):
 - [ ] **Étape 4 :** suite complète → tout passe.
 - [ ] **Étape 5 :** commit `feat: commandes du panneau pour le message d'informations`.
 
-### Tâche 4 : carte du panneau
+### Task 4: carte du panneau
 
 **Files :**
 - Modify : `custom_components/alarm_management/frontend/alarm_management_panel.js`
@@ -183,7 +183,7 @@ Décision : `_rendre()` remplace aujourd'hui tout le `shadowRoot`, ce qui ferait
 - [ ] **Étape 4 :** suite complète → tout passe ; vérification à la main dans Home Assistant (Tâche 5).
 - [ ] **Étape 5 :** commit `feat: carte d'édition du message d'informations dans le panneau`.
 
-### Tâche 5 : documentation et version 0.2.2
+### Task 5: documentation et version 0.2.2
 
 **Files :**
 - Modify : `manifest.json` (`"version": "0.2.2"`), `tests/test_manifest.py`, `README.md`, `CHANGELOG.md`, `ROADMAP.md`, `const.py` (commentaire « sms réservé à la 0.2.3 »)
