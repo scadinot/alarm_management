@@ -6,7 +6,8 @@ import json
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
@@ -71,7 +72,9 @@ def heure() -> str:
     return dt_util.as_local(dt_util.utcnow()).strftime("%H:%M")
 
 
-async def preparer(hass, freezer, *autres: dict, notify_a: str = "notify.mobile_app_a"):
+async def preparer(
+    hass, freezer, *autres: dict, notify_a: str = "notify.mobile_app_a", rodage: bool = False
+):
     """A (rang 1, notification, téléphone, codes), B (rang 2), baie, secours."""
     services = {
         nom: async_mock_service(hass, "notify", nom)
@@ -92,7 +95,7 @@ async def preparer(hass, freezer, *autres: dict, notify_a: str = "notify.mobile_
         ),
         contact("b", "B", rang=2, notify="notify.mobile_app_b", code=EMPREINTE_B),
         *autres,
-        rodage=False,
+        rodage=rodage,
         secours="notify.secours",
     )
     await stabiliser(hass, freezer)
@@ -345,6 +348,68 @@ async def test_marche_impossible_telecommande(hass, freezer):
     assert services["mobile_app_b"] == [] and services["secours"] == []
 
 
+async def appuyer(hass, freezer, bouton: str) -> None:
+    freezer.tick(1)
+    hass.states.async_set(TELECOMMANDE, dt_util.utcnow().isoformat(), {"event_type": bouton})
+    await hass.async_block_till_done()
+
+
+async def test_double_appui_sans_alerte(hass, freezer):
+    """Déjà en marche (délai de sortie ou marche) dans le mode demandé : pas
+    d'échec, pas d'alerte ; un vrai refus suivant de la même télécommande
+    n'est pas absorbé par l'anti-répétition."""
+    hass.states.async_set(TELECOMMANDE, REPOS, {"event_type": "repos"})
+    entree, services = await preparer(
+        hass,
+        freezer,
+        telecommande(
+            "entree",
+            TELECOMMANDE,
+            actions={"armed_away": "absent", "armed_night": "", "disarm": "", "panic": ""},
+        ),
+    )
+    centrale = entree.runtime_data
+    await appuyer(hass, freezer, "absent")
+    assert centrale.machine.etat is Etat.MISE_EN_MARCHE
+    await appuyer(hass, freezer, "absent")  # pendant le délai de sortie
+    await avancer(hass, freezer, 61)
+    assert centrale.machine.etat is Etat.ABSENT
+    await appuyer(hass, freezer, "absent")  # déjà en marche Absent
+    assert services["mobile_app_a"] == []
+
+    assert await centrale.async_desarmer(code=CODE_A, source="panneau")
+    hass.states.async_set(BAIE, "on")
+    await hass.async_block_till_done()
+    await appuyer(hass, freezer, "absent")
+    assert messages(services["mobile_app_a"]) == [
+        "Mise en marche Absent refusée (Entree) : ouverts : Baie"
+    ]
+
+
+async def test_ancienne_centrale_divergente_alerte(hass, freezer):
+    """Rodage : l'ancienne centrale demande Absent alors que la nouvelle est en
+    Nuit : les deux divergent, le premier rang est prévenu."""
+    hass.states.async_set(TELECOMMANDE, REPOS, {"event_type": "repos"})
+    entree, services = await preparer(
+        hass,
+        freezer,
+        telecommande(
+            "ancienne",
+            TELECOMMANDE,
+            ancienne_centrale=True,
+            actions={"armed_away": "absent", "armed_night": "", "disarm": "", "panic": ""},
+        ),
+        rodage=True,
+    )
+    centrale = entree.runtime_data
+    assert await centrale.async_armer(Mode.NUIT, code=None, source="panneau")
+    await appuyer(hass, freezer, "absent")
+    assert centrale.machine.etat is Etat.NUIT
+    assert messages(services["mobile_app_a"]) == [
+        "[Rodage] Mise en marche Absent refusée (Ancienne) : centrale déjà en marche"
+    ]
+
+
 async def test_source_bloquee_alerte_defaut(hass, freezer):
     entree, services = await preparer(hass, freezer)
     for _ in range(4):
@@ -423,6 +488,28 @@ async def test_echeance_passee_pendant_l_arret(hass, freezer):
     assert [m for m in messages(services["secours"]) if m.startswith("Intrusion")] == [
         messages(services["secours"])[0]
     ]
+
+
+async def test_rattrapage_attend_le_demarrage_de_ha(hass, freezer):
+    """Démarrage à froid : les échéances passées attendent la fin du démarrage
+    de HA (services notify.* pas encore là), puis s'exécutent."""
+    entree, services = await preparer(hass, freezer)
+    await declencher(hass, entree.runtime_data)
+    assert await hass.config_entries.async_unload(entree.entry_id)
+    await hass.async_block_till_done()
+
+    freezer.tick(200)
+    hass.set_state(CoreState.starting)
+    assert await hass.config_entries.async_setup(entree.entry_id)
+    await hass.async_block_till_done()
+    assert services["mobile_app_b"] == []
+    assert not [e for e in entree.runtime_data.journal.lire() if "impossible" in e.message]
+
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await hass.async_block_till_done()
+    (vers_b,) = services["mobile_app_b"]
+    assert vers_b.data["message"].startswith("Intrusion : Baie")
 
 
 async def test_service_notify_absent(hass, freezer):

@@ -430,7 +430,7 @@ class Centrale:
             for effet in effets:
                 if isinstance(effet, Evenement) and effet.nom == EV_FAILED_TO_ARM:
                     self._refuser(effet.donnees["raison"], effet.donnees["capteurs"])
-                    if distante:
+                    if distante and self._refus_reel(mode, effet.donnees):
                         self._alerter_refus(mode, par, effet.donnees)
                     return False
             return True
@@ -511,6 +511,14 @@ class Centrale:
     @property
     def alerteur(self) -> Alerteur:
         return self._alerteur
+
+    def _refus_reel(self, mode: Mode, donnees: Mapping[str, Any]) -> bool:
+        """Refus qui laisse la centrale hors du mode demandé. « Déjà en marche »
+        dans ce même mode (double appui, délai de sortie, déclenchement) n'est
+        pas un échec : rien à alerter (ni clé d'anti-répétition à occuper)."""
+        if donnees.get("raison") != "etat_incompatible":
+            return True
+        return self._machine.mode is not mode
 
     def _alerter_refus(self, mode: Mode, source: str, donnees: Mapping[str, Any]) -> None:
         """Marche refusée à une commande distante : alerte « mise en marche

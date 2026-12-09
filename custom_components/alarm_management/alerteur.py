@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
 from .alertes import (
@@ -155,14 +156,23 @@ class Alerteur:
 
     @callback
     def demarrer(self) -> None:
-        """Écoute les boutons des notifications et pose la minuterie (une
-        échéance passée pendant l'arrêt s'exécute aussitôt)."""
+        """Écoute les boutons des notifications ; la minuterie est posée (et une
+        échéance passée pendant l'arrêt exécutée) dès que HA a fini de démarrer :
+        avant, les services ``notify.*`` peuvent ne pas exister encore et un
+        envoi perdu le serait pour de bon (sa chaîne aussi, une heure durant)."""
         if self._demarre or self._arrete:
             return
-        self._demarre = True
         self._desabonnements.append(
             self._hass.bus.async_listen(EVENEMENT_ACTION, self._action_notification)
         )
+        # HA déjà démarré (rechargement) : appelé tout de suite.
+        self._desabonnements.append(async_at_started(self._hass, self._ha_demarre))
+
+    @callback
+    def _ha_demarre(self, _hass: HomeAssistant) -> None:
+        if self._demarre or self._arrete:
+            return
+        self._demarre = True
         echeance = self._alertes.prochaine_echeance()
         if echeance is not None and echeance <= self._maintenant():
             # Échéances passées pendant l'arrêt : traitées tout de suite.
