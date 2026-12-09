@@ -9,7 +9,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     async_capture_events,
@@ -147,6 +147,44 @@ async def test_declenchement_notifie_et_secours(hass, freezer):
 
     publiques = centrale.etat_public()["alertes"]
     assert [a["cle"] for a in publiques] == [cle]
+
+
+async def test_envois_d_un_service_dans_l_ordre(hass, freezer):
+    """La fin d'alerte (même tag) ne passe jamais avant la notification
+    critique qu'elle remplace, même si celle-ci est lente."""
+    entree, _ = await preparer(hass, freezer)
+    alerteur = entree.runtime_data.alerteur
+    recus: list[str] = []
+
+    async def lent(appel) -> None:
+        if appel.data["message"] == "critique":
+            for _ in range(10):  # lente : cède la boucle (horloge figée par freezer)
+                await asyncio.sleep(0)
+        recus.append(appel.data["message"])
+
+    hass.services.async_register("notify", "ordre", lent)
+    alerteur._lancer("ordre", {"message": "critique"}, "échec", "k", False)
+    alerteur._lancer("ordre", {"message": "fin"}, "échec", "k", False)
+    await hass.async_block_till_done()
+    assert recus == ["critique", "fin"]
+
+
+async def test_echec_tardif_apres_fermeture_de_la_contrainte_visible(hass, freezer):
+    """Un envoi d'une contrainte qui échoue après sa fermeture (déjà démasquée)
+    est inscrit en clair : il ne reste pas caché pour toujours."""
+    entree, _ = await preparer(hass, freezer)
+    centrale = entree.runtime_data
+
+    async def en_erreur(appel) -> None:
+        raise HomeAssistantError("injoignable")
+
+    hass.services.async_register("notify", "en_erreur", en_erreur)
+    centrale.alerteur._lancer(
+        "en_erreur", {"message": "m"}, "Notification impossible vers B", "close", True
+    )
+    await hass.async_block_till_done()
+    (echec,) = [e for e in centrale.journal.lire(avec_masques=True) if e.alerte == "close"]
+    assert not echec.masque
 
 
 # --- Acquittement ----------------------------------------------------------------

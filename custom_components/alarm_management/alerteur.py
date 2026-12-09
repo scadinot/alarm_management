@@ -19,6 +19,7 @@ l'alarme (``etat_public`` : jamais une contrainte) et les informations maison
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from collections.abc import Callable, Mapping, Sequence
@@ -185,6 +186,8 @@ class Alerteur:
         self._reprendre_appels = False
         # Alertes « chaîne » à ouvrir après le lot en cours (envoi impossible).
         self._chaines: list[tuple[str, str]] = []
+        # Un verrou par service notify : ses envois partent dans l'ordre.
+        self._verrous_envoi: dict[str, asyncio.Lock] = {}
         self._minuterie: CALLBACK_TYPE | None = None
         self._desabonnements: list[CALLBACK_TYPE] = []
 
@@ -762,12 +765,24 @@ class Alerteur:
     async def _async_envoyer(
         self, service: str, donnees: dict[str, Any], echec: str, cle: str, masque: bool
     ) -> None:
+        """Envois d'un même service un à un, dans l'ordre des effets : la fin
+        d'alerte (même ``tag``) ne peut pas passer avant la notification
+        critique qu'elle remplace."""
+        verrou = self._verrous_envoi.setdefault(service, asyncio.Lock())
         try:
-            await self._hass.services.async_call("notify", service, donnees, blocking=True)
+            async with verrou:
+                await self._hass.services.async_call("notify", service, donnees, blocking=True)
         except Exception as err:  # noqa: BLE001 - service absent ou en erreur
             # La trace ne cite ni l'alerte ni son message.
             _LOGGER.warning("Notification d'alerte en échec (%s)", type(err).__name__)
             if not self._arrete:
+                if masque:
+                    # Masquage relu à l'échec : une contrainte close entre-temps
+                    # a déjà été démasquée, son entrée ne doit pas rester cachée.
+                    try:
+                        masque = cle in self._cles_masquees()
+                    except Exception:  # noqa: BLE001 - dans le doute, masquée
+                        _LOGGER.exception("Lecture des contraintes ouvertes en échec")
                 self._echec_envoi(echec, cle, masque)
                 self._executer(lambda _t: [])  # chaîne, persistance, écouteurs
 
