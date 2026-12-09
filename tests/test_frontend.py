@@ -141,3 +141,67 @@ def test_panneau_essai_chaine_refuse():
     assert "Essai refusé" in js
     essai = _methode(js, "_essaiChaine")
     assert "alarm_management/essai_chaine" in essai and "r.ok" in essai
+
+
+def test_panneau_informations_admin_seulement():
+    js = JS.read_text(encoding="utf-8")
+    carte = _methode(js, "_rendreInformations")
+    assert "_estAdmin()" in carte
+    assert "titre-informations" in carte
+
+
+def test_panneau_informations_hors_zone_redessinee():
+    """La carte d'informations est hors de la zone redessinée à chaque état :
+    le squelette est construit une fois, ``_rendre`` n'écrit que ``.contenu``."""
+    js = JS.read_text(encoding="utf-8")
+    rendre = _methode(js, "_rendre")
+    assert ".contenu" in rendre
+    assert "this.shadowRoot.innerHTML =" not in rendre
+    assert "zone-informations" not in rendre
+    # Une seule écriture du shadowRoot entier : la construction du squelette.
+    assert js.count("this.shadowRoot.innerHTML =") == 1
+    squelette = _methode(js, "_squelette")
+    assert "this.shadowRoot.innerHTML =" in squelette
+    assert "contenu" in squelette and "zone-informations" in squelette
+    assert squelette.index("contenu") < squelette.index("zone-informations")
+    # La zone n'est écrite que par _rendreInformations.
+    assert js.count("querySelector('.zone-informations')") == 1
+    assert "querySelector('.zone-informations')" in _methode(js, "_rendreInformations")
+
+
+def test_panneau_informations_commandes():
+    js = JS.read_text(encoding="utf-8")
+    for commande in (
+        "alarm_management/informations",
+        "alarm_management/apercu_informations",
+        "alarm_management/enregistrer_informations",
+    ):
+        assert f"'{commande}'" in js
+    apercu = _methode(js, "_demanderApercu")
+    assert "setTimeout" in apercu and "400" in apercu
+    assert "alarm_management/enregistrer_informations" in _methode(
+        js, "_enregistrerInformations"
+    )
+    # Ouverture : relecture du message enregistré avant d'ouvrir le brouillon.
+    assert "_lireInformations(true)" in _methode(js, "_ouvrirInformations")
+    assert "'alarm_management/informations'" in _methode(js, "_lireInformations")
+    # Minuteur de l'aperçu annulé quand le panneau est retiré.
+    assert "_attenteApercu" in _methode(js, "disconnectedCallback")
+
+
+def test_panneau_informations_libelles():
+    js = JS.read_text(encoding="utf-8")
+    for libelle in (
+        "Informations (touche 5)",
+        "Lignes",
+        "Expert",
+        "Si inconnu",
+        "Ajouter une ligne",
+        "Ajouter un cas",
+        "Valeur actuelle",
+        "Enregistrer",
+        "Annuler",
+        "Modifier",
+        "Message d'informations enregistré.",
+    ):
+        assert libelle in js, libelle
