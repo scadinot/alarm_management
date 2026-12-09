@@ -98,9 +98,11 @@ Tout se fait par l'interface. Les options se règlent par **Configurer** sur l'e
 
 ### Entrée principale et options
 
+**Configurer** sur l'entrée ouvre le menu **Réglages de l'alarme** : six pages (Modes, Sirène, Surveillance, Automatismes, Alertes et téléphone, Rodage) et **Valider et enregistrer**. Chaque page s'ouvre pré-remplie et revient au menu une fois validée ; ses changements restent **en attente** jusqu'à « Valider et enregistrer », qui écrit tout d'un coup et ne recharge l'entrée qu'une fois. Fermer la fenêtre sans valider abandonne les changements.
+
 Valeurs par défaut :
 
-| Section | Réglage | Défaut |
+| Page | Réglage | Défaut |
 |---|---|---|
 | Modes | Absent : actif, délai de sortie, délai d'entrée | oui, 60 s, 30 s |
 | Modes | Nuit : actif, délai de sortie, délai d'entrée | oui, 0 s, 30 s |
@@ -125,7 +127,7 @@ Valeurs par défaut :
 
 Les délais et durées vont de 0 à 3 600 s. Un mode désactivé n'accepte aucune mise en marche et n'a pas de capteur « Prête ».
 
-Section **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 600 s, la sonnerie de 10 à 120 s, la durée maximale d'un appel d'alerte de 20 à 300 s, celle d'un appel entrant de 60 à 1 800 s. Tant que l'app, le domaine SIP ou le webhook ne sont pas renseignés, les appels et le menu entrant sont désactivés et la chaîne d'alerte est indisponible ; **les notifications marchent quand même**. Le message d'informations est un modèle Jinja ; un modèle invalide est refusé à l'enregistrement. L'identifiant du webhook ne contient que des lettres, des chiffres, `-` et `_`.
+Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 600 s, la sonnerie de 10 à 120 s, la durée maximale d'un appel d'alerte de 20 à 300 s, celle d'un appel entrant de 60 à 1 800 s. Tant que l'app, le domaine SIP ou le webhook ne sont pas renseignés, les appels et le menu entrant sont désactivés et la chaîne d'alerte est indisponible ; **les notifications marchent quand même**. Le message d'informations est un modèle Jinja ; un modèle invalide est refusé dès la validation de la page. L'identifiant du webhook ne contient que des lettres, des chiffres, `-` et `_`.
 
 ### Sous-entrée Personne
 
@@ -284,7 +286,7 @@ Les notifications d'alerte sont envoyées en niveau d'interruption `critical`. P
 
 L'intégration pilote ha-sip-ng par `hassio.addon_stdin` (`dial`, `answer`, `hangup`). **Les réglages de l'app ne sont pas modifiés** : ils contiennent le mot de passe SIP, que vous seul saisissez.
 
-- Dans les options de l'intégration, section **Alertes et téléphone** : identifiant de l'app, domaine SIP, numéro de compte, capteur d'enregistrement, et **webhook global**. Pour ce dernier, **reprenez l'identifiant du webhook global déjà configuré dans ha-sip-ng** : l'intégration l'enregistre à la place de l'automatisation qui le portait. Home Assistant refuse deux destinataires pour un même webhook : voir l'[ordre de la mise en service](#mise-en-service-de-la-020).
+- Dans les réglages de l'intégration, page **Alertes et téléphone** : identifiant de l'app, domaine SIP, numéro de compte, capteur d'enregistrement, et **webhook global**. Pour ce dernier, **reprenez l'identifiant du webhook global déjà configuré dans ha-sip-ng** : l'intégration l'enregistre à la place de l'automatisation qui le portait. Home Assistant refuse deux destinataires pour un même webhook : voir l'[ordre de la mise en service](#mise-en-service-de-la-020).
 - La ligne OVH Découverte n'accepte **qu'un appel à la fois** : un appel entrant pendant un appel d'alerte trouve la ligne occupée.
 
 ### Appels d'alerte
@@ -321,7 +323,7 @@ Ce menu change les numéros de l'ancien menu (1 batteries, 2 alarme, 3 températ
 1. **Mettre à jour** l'intégration par HACS (sans redémarrer tout de suite).
 2. **Supprimer** `automation.menu_vocal_sur_appel_entrant`, **avant** le redémarrage qui charge la 0.2.0.
 3. **Redémarrer** Home Assistant.
-4. **Régler** : dans les options, section **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours, message d'informations) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
+4. **Régler** : dans les réglages, page **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours, message d'informations) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
 5. **Essayer**, en gardant le [mode rodage](#mode-rodage) actif au début :
    - le menu entrant (appelez depuis un numéro connu : touches 1, 5 et 0) ;
    - le bouton **Essai de la chaîne d'alerte** : notification et appel vers le premier rang, une fois en tapant 1, une fois sans répondre (messagerie) ;

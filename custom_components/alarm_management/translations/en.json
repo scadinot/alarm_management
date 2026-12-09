@@ -14,101 +14,109 @@
     "step": {
       "init": {
         "title": "Alarm settings",
-        "sections": {
-          "modes": {
-            "name": "Modes",
-            "description": "Delays in seconds.",
-            "data": {
-              "armed_away_actif": "Away: enabled",
-              "armed_night_actif": "Night: enabled",
-              "armed_vacation_actif": "Vacation: enabled",
-              "armed_away_delai_sortie": "Away: exit delay",
-              "armed_night_delai_sortie": "Night: exit delay",
-              "armed_vacation_delai_sortie": "Vacation: exit delay",
-              "armed_away_delai_entree": "Away: entry delay",
-              "armed_night_delai_entree": "Night: entry delay",
-              "armed_vacation_delai_entree": "Vacation: entry delay"
-            }
-          },
-          "sirene": {
-            "name": "Siren",
-            "description": "Durations in seconds.",
-            "data": {
-              "sirenes": "Sirens",
-              "armed_away_duree_sirene": "Away: siren duration",
-              "armed_night_duree_sirene": "Night: siren duration",
-              "armed_vacation_duree_sirene": "Vacation: siren duration",
-              "duree_panique": "Panic siren duration"
-            },
-            "data_description": {
-              "sirenes": "siren entities or, failing that, switch entities."
-            }
-          },
-          "surveillance": {
-            "name": "Monitoring",
-            "data": {
-              "supervision_minutes": "Unreachable sensor fault after",
-              "seuil_pile": "Low battery threshold",
-              "fenetre_groupe": "Group window"
-            },
-            "data_description": {
-              "fenetre_groupe": "Seconds within which two sensors of the same group must trip."
-            }
-          },
-          "automatismes": {
-            "name": "Automations",
-            "data": {
-              "proposer_au_depart": "Offer to arm when everyone leaves",
-              "marche_auto_minutes": "Arm away automatically after",
-              "heure_nuit": "Night arming time",
-              "action_nuit": "At night time"
-            },
-            "data_description": {
-              "marche_auto_minutes": "Minutes without an answer; 0 = never.",
-              "heure_nuit": "Empty = no night arming."
-            }
-          },
-          "alertes": {
-            "name": "Alerts and phone",
-            "description": "Delays and durations in seconds. Calls go through the HA SIP add-on.",
-            "data": {
-              "sip_app": "SIP add-on slug",
-              "sip_domaine": "SIP domain",
-              "sip_compte": "SIP account number",
-              "sip_webhook": "Incoming call webhook",
-              "sip_enregistrement": "Registration sensor",
-              "secours": "Fallback notification service",
-              "delai_appel": "Delay before the first call",
-              "delai_suivant": "Delay before the next person",
-              "sonnerie": "Ringing time",
-              "duree_appel": "Maximum call duration",
-              "duree_entrant": "Maximum incoming call duration",
-              "informations": "Information message"
-            },
-            "data_description": {
-              "sip_app": "Slug of the SIP add-on, for example c7744bff_ha-sip-ng.",
-              "sip_domaine": "Domain of the SIP provider.",
-              "sip_compte": "Account number (1 to 9) used for calls.",
-              "sip_webhook": "Identifier of the webhook that receives incoming calls: letters, digits, - and _.",
-              "sip_enregistrement": "Sensor that tells whether the SIP account is registered.",
-              "secours": "For example notify.notification_free. Used when a call cannot be made.",
-              "delai_appel": "Seconds between the alert and the first call; 0 to 3600.",
-              "delai_suivant": "Seconds before calling the next person; 0 to 3600.",
-              "sonnerie": "Seconds the phone rings; 10 to 120.",
-              "duree_appel": "Seconds; 20 to 300.",
-              "duree_entrant": "Seconds; an answered incoming call (read-only voice menu) is hung up after this duration if the caller has not hung up; 60 to 1800.",
-              "informations": "Optional template read to the person who answers."
-            }
-          },
-          "rodage": {
-            "name": "Break-in",
-            "data": {
-              "rodage": "Break-in mode"
-            },
-            "data_description": {
-              "rodage": "Siren muted (a trigger, panic or test is only written to the log) and the triggered state is not sent to the keypad, while the old alarm panel stays in service. No remote alerts in 0.1.0: they come with lot 2 and will then go to you only during break-in."
-            }
-          }
+        "description": "Choose a page to change, then “Save”. Nothing is written before “Save”; closing this window discards the changes.",
+        "menu_options": {
+          "modes": "Modes",
+          "sirene": "Siren",
+          "surveillance": "Monitoring",
+          "automatismes": "Automations",
+          "alertes": "Alerts and phone",
+          "rodage": "Break-in",
+          "enregistrer": "Save"
+        }
+      },
+      "modes": {
+        "title": "Modes",
+        "description": "Delays in seconds.",
+        "data": {
+          "armed_away_actif": "Away: enabled",
+          "armed_night_actif": "Night: enabled",
+          "armed_vacation_actif": "Vacation: enabled",
+          "armed_away_delai_sortie": "Away: exit delay",
+          "armed_night_delai_sortie": "Night: exit delay",
+          "armed_vacation_delai_sortie": "Vacation: exit delay",
+          "armed_away_delai_entree": "Away: entry delay",
+          "armed_night_delai_entree": "Night: entry delay",
+          "armed_vacation_delai_entree": "Vacation: entry delay"
+        }
+      },
+      "sirene": {
+        "title": "Siren",
+        "description": "Durations in seconds.",
+        "data": {
+          "sirenes": "Sirens",
+          "armed_away_duree_sirene": "Away: siren duration",
+          "armed_night_duree_sirene": "Night: siren duration",
+          "armed_vacation_duree_sirene": "Vacation: siren duration",
+          "duree_panique": "Panic siren duration"
+        },
+        "data_description": {
+          "sirenes": "siren entities or, failing that, switch entities."
+        }
+      },
+      "surveillance": {
+        "title": "Monitoring",
+        "data": {
+          "supervision_minutes": "Unreachable sensor fault after",
+          "seuil_pile": "Low battery threshold",
+          "fenetre_groupe": "Group window"
+        },
+        "data_description": {
+          "fenetre_groupe": "Seconds within which two sensors of the same group must trip."
+        }
+      },
+      "automatismes": {
+        "title": "Automations",
+        "data": {
+          "proposer_au_depart": "Offer to arm when everyone leaves",
+          "marche_auto_minutes": "Arm away automatically after",
+          "heure_nuit": "Night arming time",
+          "action_nuit": "At night time"
+        },
+        "data_description": {
+          "marche_auto_minutes": "Minutes without an answer; 0 = never.",
+          "heure_nuit": "Empty = no night arming."
+        }
+      },
+      "alertes": {
+        "title": "Alerts and phone",
+        "description": "Delays and durations in seconds. Calls go through the HA SIP add-on.",
+        "data": {
+          "sip_app": "SIP add-on slug",
+          "sip_domaine": "SIP domain",
+          "sip_compte": "SIP account number",
+          "sip_webhook": "Incoming call webhook",
+          "sip_enregistrement": "Registration sensor",
+          "secours": "Fallback notification service",
+          "delai_appel": "Delay before the first call",
+          "delai_suivant": "Delay before the next person",
+          "sonnerie": "Ringing time",
+          "duree_appel": "Maximum call duration",
+          "duree_entrant": "Maximum incoming call duration",
+          "informations": "Information message"
+        },
+        "data_description": {
+          "sip_app": "Slug of the SIP add-on, for example c7744bff_ha-sip-ng.",
+          "sip_domaine": "Domain of the SIP provider.",
+          "sip_compte": "Account number (1 to 9) used for calls.",
+          "sip_webhook": "Identifier of the webhook that receives incoming calls: letters, digits, - and _.",
+          "sip_enregistrement": "Sensor that tells whether the SIP account is registered.",
+          "secours": "For example notify.notification_free. Used when a call cannot be made.",
+          "delai_appel": "Seconds between the alert and the first call; 0 to 3600.",
+          "delai_suivant": "Seconds before calling the next person; 0 to 3600.",
+          "sonnerie": "Seconds the phone rings; 10 to 120.",
+          "duree_appel": "Seconds; 20 to 300.",
+          "duree_entrant": "Seconds; an answered incoming call (read-only voice menu) is hung up after this duration if the caller has not hung up; 60 to 1800.",
+          "informations": "Optional template read to the person who answers."
+        }
+      },
+      "rodage": {
+        "title": "Break-in",
+        "data": {
+          "rodage": "Break-in mode"
+        },
+        "data_description": {
+          "rodage": "Siren muted (a trigger, panic or test is only written to the log) and the triggered state is not sent to the keypad, while the old alarm panel stays in service. Remote alerts go to the first rank of the call cascade only, and each message starts with “[Rodage]”."
         }
       }
     },

@@ -1,7 +1,7 @@
 """Assistant de configuration d'Alarm Management.
 
 L'entrée principale, unique, se crée sans champ avec les options par défaut.
-Les réglages se changent ensuite dans les options (une étape en sections), et
+Les réglages se changent ensuite dans les options (un menu vers six pages), et
 les personnes, capteurs, télécommandes et claviers s'ajoutent en sous-entrées
 (``config_flow_sousentrees.py``).
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Callable
 from typing import Any
 
 import voluptuous as vol
@@ -21,7 +22,6 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import TemplateError
-from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 from homeassistant.helpers.template import Template
 
@@ -71,13 +71,23 @@ from .const import (
 )
 from .machine import Mode
 
-# Sections du formulaire d'options.
-SECTION_MODES = "modes"
-SECTION_SIRENE = "sirene"
-SECTION_SURVEILLANCE = "surveillance"
-SECTION_AUTOMATISMES = "automatismes"
-SECTION_ALERTES = "alertes"
-SECTION_RODAGE = "rodage"
+# Pages du menu des réglages (options), dans l'ordre du menu.
+PAGE_MODES = "modes"
+PAGE_SIRENE = "sirene"
+PAGE_SURVEILLANCE = "surveillance"
+PAGE_AUTOMATISMES = "automatismes"
+PAGE_ALERTES = "alertes"
+PAGE_RODAGE = "rodage"
+ETAPE_ENREGISTRER = "enregistrer"
+MENU_REGLAGES = [
+    PAGE_MODES,
+    PAGE_SIRENE,
+    PAGE_SURVEILLANCE,
+    PAGE_AUTOMATISMES,
+    PAGE_ALERTES,
+    PAGE_RODAGE,
+    ETAPE_ENREGISTRER,
+]
 
 _IDENTIFIANT_WEBHOOK = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -149,238 +159,305 @@ def _cle_mode(mode: Mode, cle: str) -> str:
     return f"{mode.value}_{cle}"
 
 
-def _schema_options(
-    options: dict[str, Any], services_notify: list[str]
-) -> vol.Schema:
-    """Formulaire d'options, valeurs actuelles en défaut."""
-    modes = options[CONF_MODES]
-    booleen = selector.BooleanSelector()
-    secondes = _nombre(3600, "s")
+# --- Formulaires des pages ----------------------------------------------------
+# Chaque page reçoit les réglages en attente (valeurs en défaut ou suggérées) et
+# rend son schéma ; ``_APPLIQUER`` reporte la saisie validée d'une page dans ces
+# réglages, à la structure de ``OPTIONS_PAR_DEFAUT``. Un champ facultatif laissé
+# vide est retiré (aucune sirène, pas d'heure de nuit…), comme dans l'ancien
+# formulaire unique.
 
-    champs_modes: dict[Any, Any] = {}
-    durees_sirene: dict[Any, Any] = {}
+
+def _schema_modes(options: dict[str, Any], _services: list[str]) -> vol.Schema:
+    secondes = _nombre(3600, "s")
+    champs: dict[Any, Any] = {}
     for mode in Mode:
-        reglages = modes[mode.value]
-        champs_modes[
-            vol.Required(_cle_mode(mode, CONF_ACTIF), default=reglages[CONF_ACTIF])
-        ] = booleen
+        reglages = options[CONF_MODES][mode.value]
+        champs[vol.Required(_cle_mode(mode, CONF_ACTIF), default=reglages[CONF_ACTIF])] = (
+            selector.BooleanSelector()
+        )
         for cle in (CONF_DELAI_SORTIE, CONF_DELAI_ENTREE):
-            champs_modes[vol.Required(_cle_mode(mode, cle), default=reglages[cle])] = (
-                secondes
-            )
-        durees_sirene[
+            champs[vol.Required(_cle_mode(mode, cle), default=reglages[cle])] = secondes
+    return vol.Schema(champs)
+
+
+def _appliquer_modes(options: dict[str, Any], saisie: dict[str, Any]) -> None:
+    for mode in Mode:
+        reglages = options[CONF_MODES][mode.value]
+        reglages[CONF_ACTIF] = bool(saisie[_cle_mode(mode, CONF_ACTIF)])
+        reglages[CONF_DELAI_SORTIE] = int(saisie[_cle_mode(mode, CONF_DELAI_SORTIE)])
+        reglages[CONF_DELAI_ENTREE] = int(saisie[_cle_mode(mode, CONF_DELAI_ENTREE)])
+
+
+def _schema_sirene(options: dict[str, Any], _services: list[str]) -> vol.Schema:
+    secondes = _nombre(3600, "s")
+    champs: dict[Any, Any] = {
+        vol.Optional(
+            CONF_SIRENES, description={"suggested_value": options[CONF_SIRENES]}
+        ): selector.EntitySelector(
+            # Spec § 5.6 : siren.* ou, à défaut, switch.*.
+            selector.EntitySelectorConfig(domain=["siren", "switch"], multiple=True)
+        ),
+    }
+    for mode in Mode:
+        champs[
             vol.Required(
-                _cle_mode(mode, CONF_DUREE_SIRENE), default=reglages[CONF_DUREE_SIRENE]
+                _cle_mode(mode, CONF_DUREE_SIRENE),
+                default=options[CONF_MODES][mode.value][CONF_DUREE_SIRENE],
             )
         ] = secondes
+    champs[vol.Required(CONF_DUREE_PANIQUE, default=options[CONF_DUREE_PANIQUE])] = (
+        secondes
+    )
+    return vol.Schema(champs)
 
+
+def _appliquer_sirene(options: dict[str, Any], saisie: dict[str, Any]) -> None:
+    options[CONF_SIRENES] = list(saisie.get(CONF_SIRENES) or [])
+    for mode in Mode:
+        options[CONF_MODES][mode.value][CONF_DUREE_SIRENE] = int(
+            saisie[_cle_mode(mode, CONF_DUREE_SIRENE)]
+        )
+    options[CONF_DUREE_PANIQUE] = int(saisie[CONF_DUREE_PANIQUE])
+
+
+def _schema_surveillance(options: dict[str, Any], _services: list[str]) -> vol.Schema:
     return vol.Schema(
         {
-            vol.Required(SECTION_MODES): section(vol.Schema(champs_modes)),
-            vol.Required(SECTION_SIRENE): section(
-                vol.Schema(
-                    {
-                        vol.Optional(
-                            CONF_SIRENES,
-                            description={"suggested_value": options[CONF_SIRENES]},
-                        ): selector.EntitySelector(
-                            # Spec § 5.6 : siren.* ou, à défaut, switch.*.
-                            selector.EntitySelectorConfig(
-                                domain=["siren", "switch"], multiple=True
-                            )
-                        ),
-                        **durees_sirene,
-                        vol.Required(
-                            CONF_DUREE_PANIQUE, default=options[CONF_DUREE_PANIQUE]
-                        ): secondes,
-                    }
-                )
+            vol.Required(CONF_SUPERVISION, default=options[CONF_SUPERVISION]): _nombre(
+                1440, "min"
             ),
-            vol.Required(SECTION_SURVEILLANCE): section(
-                vol.Schema(
-                    {
-                        vol.Required(
-                            CONF_SUPERVISION, default=options[CONF_SUPERVISION]
-                        ): _nombre(1440, "min"),
-                        vol.Required(
-                            CONF_SEUIL_PILE, default=options[CONF_SEUIL_PILE]
-                        ): _nombre(100, "%"),
-                        vol.Required(
-                            CONF_FENETRE_GROUPE, default=options[CONF_FENETRE_GROUPE]
-                        ): secondes,
-                    }
-                ),
-                {"collapsed": True},
+            vol.Required(CONF_SEUIL_PILE, default=options[CONF_SEUIL_PILE]): _nombre(
+                100, "%"
             ),
-            vol.Required(SECTION_AUTOMATISMES): section(
-                vol.Schema(
-                    {
-                        vol.Required(
-                            CONF_PROPOSER_DEPART, default=options[CONF_PROPOSER_DEPART]
-                        ): booleen,
-                        vol.Required(
-                            CONF_MARCHE_AUTO, default=options[CONF_MARCHE_AUTO]
-                        ): _nombre(1440, "min"),
-                        vol.Optional(
-                            CONF_HEURE_NUIT,
-                            description={"suggested_value": options[CONF_HEURE_NUIT]},
-                        ): selector.TimeSelector(),
-                        vol.Required(
-                            CONF_ACTION_NUIT, default=options[CONF_ACTION_NUIT]
-                        ): selector.SelectSelector(
-                            selector.SelectSelectorConfig(
-                                options=[ACTION_NUIT_PROPOSER, ACTION_NUIT_ARMER],
-                                translation_key=CONF_ACTION_NUIT,
-                            )
-                        ),
-                    }
-                ),
-                {"collapsed": True},
+            vol.Required(
+                CONF_FENETRE_GROUPE, default=options[CONF_FENETRE_GROUPE]
+            ): _nombre(3600, "s"),
+        }
+    )
+
+
+def _appliquer_surveillance(options: dict[str, Any], saisie: dict[str, Any]) -> None:
+    for cle in (CONF_SUPERVISION, CONF_SEUIL_PILE, CONF_FENETRE_GROUPE):
+        options[cle] = int(saisie[cle])
+
+
+def _schema_automatismes(options: dict[str, Any], _services: list[str]) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_PROPOSER_DEPART, default=options[CONF_PROPOSER_DEPART]
+            ): selector.BooleanSelector(),
+            vol.Required(CONF_MARCHE_AUTO, default=options[CONF_MARCHE_AUTO]): _nombre(
+                1440, "min"
             ),
-            vol.Required(SECTION_ALERTES): section(
-                vol.Schema(
-                    {
-                        vol.Optional(
-                            CONF_SIP_APP,
-                            description={"suggested_value": options[CONF_SIP_APP]},
-                        ): selector.TextSelector(),
-                        vol.Optional(
-                            CONF_SIP_DOMAINE,
-                            description={"suggested_value": options[CONF_SIP_DOMAINE]},
-                        ): selector.TextSelector(),
-                        vol.Required(
-                            CONF_SIP_COMPTE, default=options[CONF_SIP_COMPTE]
-                        ): _nombre_plage(1, 9, None),
-                        vol.Optional(
-                            CONF_SIP_WEBHOOK,
-                            description={"suggested_value": options[CONF_SIP_WEBHOOK]},
-                        ): selector.TextSelector(),
-                        vol.Optional(
-                            CONF_SIP_ENREGISTREMENT,
-                            description={
-                                "suggested_value": options[CONF_SIP_ENREGISTREMENT]
-                            },
-                        ): selector.EntitySelector(
-                            selector.EntitySelectorConfig(domain="sensor")
-                        ),
-                        vol.Optional(
-                            CONF_SECOURS,
-                            description={"suggested_value": options[CONF_SECOURS]},
-                        ): selector.SelectSelector(
-                            selector.SelectSelectorConfig(
-                                options=[f"notify.{service}" for service in services_notify],
-                                custom_value=True,
-                                mode=selector.SelectSelectorMode.DROPDOWN,
-                            )
-                        ),
-                        vol.Required(
-                            CONF_DELAI_APPEL, default=options[CONF_DELAI_APPEL]
-                        ): _nombre_plage(0, 3600, "s"),
-                        vol.Required(
-                            CONF_DELAI_SUIVANT, default=options[CONF_DELAI_SUIVANT]
-                        ): _nombre_plage(0, 3600, "s"),
-                        vol.Required(
-                            CONF_SONNERIE, default=options[CONF_SONNERIE]
-                        ): _nombre_plage(10, 120, "s"),
-                        vol.Required(
-                            CONF_DUREE_APPEL, default=options[CONF_DUREE_APPEL]
-                        ): _nombre_plage(20, 300, "s"),
-                        vol.Required(
-                            CONF_DUREE_ENTRANT, default=options[CONF_DUREE_ENTRANT]
-                        ): _nombre_plage(60, 1800, "s"),
-                        vol.Optional(
-                            CONF_INFORMATIONS,
-                            description={"suggested_value": options[CONF_INFORMATIONS]},
-                        ): selector.TextSelector(  # TemplateSelector refuserait lui-même, sans notre erreur
-                            selector.TextSelectorConfig(multiline=True)
-                        ),
-                    }
-                ),
-                {"collapsed": True},
-            ),
-            vol.Required(SECTION_RODAGE): section(
-                vol.Schema(
-                    {vol.Required(CONF_RODAGE, default=options[CONF_RODAGE]): booleen}
+            vol.Optional(
+                CONF_HEURE_NUIT, description={"suggested_value": options[CONF_HEURE_NUIT]}
+            ): selector.TimeSelector(),
+            vol.Required(
+                CONF_ACTION_NUIT, default=options[CONF_ACTION_NUIT]
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[ACTION_NUIT_PROPOSER, ACTION_NUIT_ARMER],
+                    translation_key=CONF_ACTION_NUIT,
                 )
             ),
         }
     )
 
 
-def _options_depuis_saisie(saisie: dict[str, Any]) -> dict[str, Any]:
-    """Remet les sections à plat dans la structure de ``OPTIONS_PAR_DEFAUT``."""
-    modes = saisie[SECTION_MODES]
-    sirene = saisie[SECTION_SIRENE]
-    surveillance = saisie[SECTION_SURVEILLANCE]
-    automatismes = saisie[SECTION_AUTOMATISMES]
-    alertes = saisie[SECTION_ALERTES]
-    heure = automatismes.get(CONF_HEURE_NUIT) or None
-    return {
-        CONF_RODAGE: bool(saisie[SECTION_RODAGE][CONF_RODAGE]),
-        CONF_MODES: {
-            mode.value: {
-                CONF_ACTIF: bool(modes[_cle_mode(mode, CONF_ACTIF)]),
-                CONF_DELAI_SORTIE: int(modes[_cle_mode(mode, CONF_DELAI_SORTIE)]),
-                CONF_DELAI_ENTREE: int(modes[_cle_mode(mode, CONF_DELAI_ENTREE)]),
-                CONF_DUREE_SIRENE: int(sirene[_cle_mode(mode, CONF_DUREE_SIRENE)]),
-            }
-            for mode in Mode
-        },
-        CONF_SIRENES: list(sirene.get(CONF_SIRENES) or []),
-        CONF_DUREE_PANIQUE: int(sirene[CONF_DUREE_PANIQUE]),
-        CONF_SUPERVISION: int(surveillance[CONF_SUPERVISION]),
-        CONF_SEUIL_PILE: int(surveillance[CONF_SEUIL_PILE]),
-        CONF_FENETRE_GROUPE: int(surveillance[CONF_FENETRE_GROUPE]),
-        CONF_PROPOSER_DEPART: bool(automatismes[CONF_PROPOSER_DEPART]),
-        CONF_MARCHE_AUTO: int(automatismes[CONF_MARCHE_AUTO]),
-        # Le sélecteur d'heure renvoie HH:MM:SS ; on garde HH:MM.
-        CONF_HEURE_NUIT: heure[:5] if heure else None,
-        CONF_ACTION_NUIT: automatismes[CONF_ACTION_NUIT],
-        CONF_SIP_APP: (alertes.get(CONF_SIP_APP) or "").strip(),
-        CONF_SIP_DOMAINE: (alertes.get(CONF_SIP_DOMAINE) or "").strip(),
-        CONF_SIP_COMPTE: int(alertes[CONF_SIP_COMPTE]),
-        CONF_SIP_WEBHOOK: (alertes.get(CONF_SIP_WEBHOOK) or "").strip(),
-        CONF_SIP_ENREGISTREMENT: alertes.get(CONF_SIP_ENREGISTREMENT) or None,
-        CONF_SECOURS: alertes.get(CONF_SECOURS) or None,
-        CONF_DELAI_APPEL: int(alertes[CONF_DELAI_APPEL]),
-        CONF_DELAI_SUIVANT: int(alertes[CONF_DELAI_SUIVANT]),
-        CONF_SONNERIE: int(alertes[CONF_SONNERIE]),
-        CONF_DUREE_APPEL: int(alertes[CONF_DUREE_APPEL]),
-        CONF_DUREE_ENTRANT: int(alertes[CONF_DUREE_ENTRANT]),
-        CONF_INFORMATIONS: alertes.get(CONF_INFORMATIONS) or "",
-    }
+def _appliquer_automatismes(options: dict[str, Any], saisie: dict[str, Any]) -> None:
+    heure = saisie.get(CONF_HEURE_NUIT) or None
+    options[CONF_PROPOSER_DEPART] = bool(saisie[CONF_PROPOSER_DEPART])
+    options[CONF_MARCHE_AUTO] = int(saisie[CONF_MARCHE_AUTO])
+    # Le sélecteur d'heure renvoie HH:MM:SS ; on garde HH:MM.
+    options[CONF_HEURE_NUIT] = heure[:5] if heure else None
+    options[CONF_ACTION_NUIT] = saisie[CONF_ACTION_NUIT]
+
+
+def _schema_alertes(options: dict[str, Any], services_notify: list[str]) -> vol.Schema:
+    def suggere(cle: str) -> dict[str, Any]:
+        return {"suggested_value": options[cle]}
+
+    return vol.Schema(
+        {
+            vol.Optional(CONF_SIP_APP, description=suggere(CONF_SIP_APP)): (
+                selector.TextSelector()
+            ),
+            vol.Optional(CONF_SIP_DOMAINE, description=suggere(CONF_SIP_DOMAINE)): (
+                selector.TextSelector()
+            ),
+            vol.Required(CONF_SIP_COMPTE, default=options[CONF_SIP_COMPTE]): _nombre_plage(
+                1, 9, None
+            ),
+            vol.Optional(CONF_SIP_WEBHOOK, description=suggere(CONF_SIP_WEBHOOK)): (
+                selector.TextSelector()
+            ),
+            vol.Optional(
+                CONF_SIP_ENREGISTREMENT, description=suggere(CONF_SIP_ENREGISTREMENT)
+            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
+            vol.Optional(CONF_SECOURS, description=suggere(CONF_SECOURS)): (
+                selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[f"notify.{service}" for service in services_notify],
+                        custom_value=True,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                )
+            ),
+            vol.Required(CONF_DELAI_APPEL, default=options[CONF_DELAI_APPEL]): (
+                _nombre_plage(0, 3600, "s")
+            ),
+            vol.Required(CONF_DELAI_SUIVANT, default=options[CONF_DELAI_SUIVANT]): (
+                _nombre_plage(0, 3600, "s")
+            ),
+            vol.Required(CONF_SONNERIE, default=options[CONF_SONNERIE]): _nombre_plage(
+                10, 120, "s"
+            ),
+            vol.Required(CONF_DUREE_APPEL, default=options[CONF_DUREE_APPEL]): (
+                _nombre_plage(20, 300, "s")
+            ),
+            vol.Required(CONF_DUREE_ENTRANT, default=options[CONF_DUREE_ENTRANT]): (
+                _nombre_plage(60, 1800, "s")
+            ),
+            vol.Optional(CONF_INFORMATIONS, description=suggere(CONF_INFORMATIONS)): (
+                # TemplateSelector refuserait lui-même, sans notre erreur.
+                selector.TextSelector(selector.TextSelectorConfig(multiline=True))
+            ),
+        }
+    )
+
+
+def _appliquer_alertes(options: dict[str, Any], saisie: dict[str, Any]) -> None:
+    for cle in (CONF_SIP_APP, CONF_SIP_DOMAINE, CONF_SIP_WEBHOOK):
+        options[cle] = (saisie.get(cle) or "").strip()
+    options[CONF_SIP_ENREGISTREMENT] = saisie.get(CONF_SIP_ENREGISTREMENT) or None
+    options[CONF_SECOURS] = saisie.get(CONF_SECOURS) or None
+    for cle in (
+        CONF_SIP_COMPTE,
+        CONF_DELAI_APPEL,
+        CONF_DELAI_SUIVANT,
+        CONF_SONNERIE,
+        CONF_DUREE_APPEL,
+        CONF_DUREE_ENTRANT,
+    ):
+        options[cle] = int(saisie[cle])
+    options[CONF_INFORMATIONS] = saisie.get(CONF_INFORMATIONS) or ""
+
+
+def _schema_rodage(options: dict[str, Any], _services: list[str]) -> vol.Schema:
+    return vol.Schema(
+        {vol.Required(CONF_RODAGE, default=options[CONF_RODAGE]): selector.BooleanSelector()}
+    )
+
+
+def _appliquer_rodage(options: dict[str, Any], saisie: dict[str, Any]) -> None:
+    options[CONF_RODAGE] = bool(saisie[CONF_RODAGE])
+
+
+_SCHEMAS: dict[str, Callable[[dict[str, Any], list[str]], vol.Schema]] = {
+    PAGE_MODES: _schema_modes,
+    PAGE_SIRENE: _schema_sirene,
+    PAGE_SURVEILLANCE: _schema_surveillance,
+    PAGE_AUTOMATISMES: _schema_automatismes,
+    PAGE_ALERTES: _schema_alertes,
+    PAGE_RODAGE: _schema_rodage,
+}
+_APPLIQUER: dict[str, Callable[[dict[str, Any], dict[str, Any]], None]] = {
+    PAGE_MODES: _appliquer_modes,
+    PAGE_SIRENE: _appliquer_sirene,
+    PAGE_SURVEILLANCE: _appliquer_surveillance,
+    PAGE_AUTOMATISMES: _appliquer_automatismes,
+    PAGE_ALERTES: _appliquer_alertes,
+    PAGE_RODAGE: _appliquer_rodage,
+}
 
 
 class AlarmManagementOptionsFlow(OptionsFlow):
-    """Réglages de la centrale : modes, sirène, surveillance, automatismes,
-    alertes et téléphone, rodage.
+    """Réglages de la centrale : un menu vers six pages (modes, sirène,
+    surveillance, automatismes, alertes et téléphone, rodage).
 
-    Le rechargement de l'entrée après modification est assuré par l'écouteur
-    de mise à jour posé à l'installation de l'entrée.
+    Chaque page validée revient au menu ; ses valeurs restent en attente jusqu'à
+    « Valider et enregistrer », qui écrit tout d'un coup (un seul rechargement,
+    assuré par l'écouteur de mise à jour posé à l'installation de l'entrée).
+    Fermer sans valider ne change rien.
     """
+
+    _en_attente: dict[str, Any]
+
+    def _reglages(self) -> dict[str, Any]:
+        """Réglages en attente, lus de l'entrée à la première page ouverte."""
+        if not hasattr(self, "_en_attente"):
+            options = copy.deepcopy(OPTIONS_PAR_DEFAUT)
+            options.update(copy.deepcopy(dict(self.config_entry.options)))
+            self._en_attente = options
+        return self._en_attente
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Étape unique, en sections."""
+        """Menu des réglages."""
+        self._reglages()
+        return self.async_show_menu(step_id="init", menu_options=MENU_REGLAGES)
+
+    async def _page(
+        self, page: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        """Formulaire d'une page ; une saisie valide est mise en attente."""
+        reglages = self._reglages()
+        affiches = reglages
         erreurs: dict[str, str] = {}
-        options = copy.deepcopy(OPTIONS_PAR_DEFAUT)
-        options.update(copy.deepcopy(dict(self.config_entry.options)))
         if user_input is not None:
-            erreurs = self._erreurs_alertes(user_input[SECTION_ALERTES])
+            if page == PAGE_ALERTES:
+                erreurs = self._erreurs_alertes(user_input)
             if not erreurs:
-                return self.async_create_entry(data=_options_depuis_saisie(user_input))
-            # Les valeurs saisies restent affichées.
-            options.update(_options_depuis_saisie(user_input))
+                _APPLIQUER[page](reglages, user_input)
+                return await self.async_step_init()
+            # Refusée : la saisie reste affichée, rien n'est mis en attente.
+            affiches = copy.deepcopy(reglages)
+            _APPLIQUER[page](affiches, user_input)
         services = sorted(self.hass.services.async_services_for_domain("notify"))
         return self.async_show_form(
-            step_id="init",
-            data_schema=_schema_options(options, services),
-            errors=erreurs,
+            step_id=page, data_schema=_SCHEMAS[page](affiches, services), errors=erreurs
         )
 
+    async def async_step_modes(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._page(PAGE_MODES, user_input)
+
+    async def async_step_sirene(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._page(PAGE_SIRENE, user_input)
+
+    async def async_step_surveillance(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._page(PAGE_SURVEILLANCE, user_input)
+
+    async def async_step_automatismes(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._page(PAGE_AUTOMATISMES, user_input)
+
+    async def async_step_alertes(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._page(PAGE_ALERTES, user_input)
+
+    async def async_step_rodage(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._page(PAGE_RODAGE, user_input)
+
+    async def async_step_enregistrer(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Valider et enregistrer : écrit toutes les pages d'un coup."""
+        return self.async_create_entry(data=copy.deepcopy(self._reglages()))
+
     def _erreurs_alertes(self, alertes: dict[str, Any]) -> dict[str, str]:
-        """Erreurs de la section des alertes, par champ."""
+        """Erreurs de la page des alertes, par champ."""
         erreurs: dict[str, str] = {}
         webhook = (alertes.get(CONF_SIP_WEBHOOK) or "").strip()
         if webhook and not _IDENTIFIANT_WEBHOOK.fullmatch(webhook):

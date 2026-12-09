@@ -6,6 +6,14 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+### Modifié
+
+- **Réglages de l'alarme en menu** : **Configurer** ouvre un menu de six pages (Modes, Sirène, Surveillance, Automatismes, Alertes et téléphone, Rodage) au lieu d'un formulaire unique en sections. Les changements des pages restent en attente jusqu'à **Valider et enregistrer**, qui écrit tout d'un coup ; fermer sans valider ne change rien. Les réglages enregistrés ne changent pas de format.
+
+### Corrigé
+
+- L'aide du **mode rodage** disait encore « aucune alerte à distance en 0.1.0 » : elle décrit maintenant les alertes en rodage (premier rang seulement, messages « [Rodage] »).
+
 ## [0.2.0] — 2026-12-09
 
 Lot 2 : les alertes. L'alarme prévient les personnes, sait qu'elles ont reçu l'alerte et surveille sa propre chaîne d'alerte. Les SMS OVH sont reportés en 0.2.1.
