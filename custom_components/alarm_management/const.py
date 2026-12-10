@@ -33,6 +33,12 @@ CONF_SONNERIE = "sonnerie"
 CONF_DUREE_APPEL = "duree_appel"
 CONF_DUREE_ENTRANT = "duree_entrant"
 CONF_INFORMATIONS = "informations"
+CONF_INFORMATIONS_MODE = "informations_mode"
+CONF_INFORMATIONS_LIGNES = "informations_lignes"
+
+# Ce que le téléphone lit au choix 5 : les lignes du panneau ou le modèle Jinja.
+MODE_LIGNES = "lignes"
+MODE_EXPERT = "expert"
 
 # Clés internes de chaque mode.
 CONF_ACTIF = "actif"
@@ -55,7 +61,7 @@ CONF_NOTIFY = "notify"
 CONF_TELEPHONE = "telephone"
 CONF_RANG = "rang"
 CONF_CANAUX = "canaux"
-# Canaux d'alerte d'une personne (« sms » est réservé à la 0.2.2, non proposé).
+# Canaux d'alerte d'une personne (« sms » est réservé à la 0.2.3, non proposé).
 CANAL_NOTIFICATION = "notification"
 CANAL_APPEL = "appel"
 CANAL_SMS = "sms"
@@ -147,4 +153,6 @@ OPTIONS_PAR_DEFAUT: dict[str, Any] = {
     CONF_DUREE_APPEL: 60,
     CONF_DUREE_ENTRANT: 300,
     CONF_INFORMATIONS: "",
+    CONF_INFORMATIONS_MODE: MODE_LIGNES,
+    CONF_INFORMATIONS_LIGNES: [],
 }

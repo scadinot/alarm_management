@@ -93,7 +93,7 @@
           "sonnerie": "Durée de sonnerie",
           "duree_appel": "Durée maximale d'un appel",
           "duree_entrant": "Durée maximale d'un appel entrant",
-          "informations": "Message d'informations"
+          "informations": "Message d'informations (mode expert)"
         },
         "data_description": {
           "sip_app": "Identifiant de l'add-on SIP, par exemple c7744bff_ha-sip-ng.",
@@ -107,7 +107,7 @@
           "sonnerie": "Secondes de sonnerie ; 10 à 120.",
           "duree_appel": "Secondes ; 20 à 300.",
           "duree_entrant": "Secondes ; un appel entrant décroché (menu vocal en lecture seule) est raccroché au bout de cette durée si l'appelant n'a pas raccroché ; 60 à 1800.",
-          "informations": "Modèle facultatif lu à la personne qui décroche."
+          "informations": "Modèle Jinja lu à la personne qui décroche, seulement en mode expert. Le mode et le message en lignes se règlent dans la carte « Informations (touche 5) » du panneau Alarme."
         }
       },
       "rodage": {

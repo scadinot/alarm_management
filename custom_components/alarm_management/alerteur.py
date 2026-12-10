@@ -31,7 +31,6 @@ from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import TemplateError
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.start import async_at_started
-from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
 from .alertes import (
@@ -59,6 +58,10 @@ from .const import (
     CONF_DUREE_APPEL,
     CONF_DUREE_ENTRANT,
     CONF_INFORMATIONS,
+    CONF_INFORMATIONS_LIGNES,
+    CONF_INFORMATIONS_MODE,
+    MODE_EXPERT,
+    MODE_LIGNES,
     CONF_RODAGE,
     CONF_SECOURS,
     CONF_SIP_APP,
@@ -72,6 +75,13 @@ from .const import (
 )
 from .chaine import SurveillanceChaine
 from .ha_sip import TelephoneSip
+from .informations import (
+    INFORMATIONS_ABSENTES,
+    INFORMATIONS_EN_ERREUR,
+    composer,
+    lecteur_hass,
+    rendre_modele,
+)
 from .machine import EV_PANIC, EV_SENSOR_FAULT, EV_TRIGGERED, Etat, Evenement, Mode
 
 if TYPE_CHECKING:
@@ -104,8 +114,6 @@ ETATS_LISIBLES = {
     Etat.DECLENCHEE: "déclenchée",
 }
 ETATS_AVEC_MODE = (Etat.MISE_EN_MARCHE, Etat.ABSENT, Etat.NUIT, Etat.VACANCES)
-INFORMATIONS_ABSENTES = "Aucune information configurée."
-INFORMATIONS_EN_ERREUR = "Informations indisponibles."
 # Cascade sans destinataire : notification persistante (une par entrée).
 TITRE_SANS_DESTINATAIRE = "Alarme : aucune personne dans la cascade"
 MESSAGE_SANS_DESTINATAIRE = (
@@ -174,6 +182,8 @@ class Alerteur:
         self._contacts = _contacts(personnes)
         self._secours = _service(options.get(CONF_SECOURS))
         self._informations = options.get(CONF_INFORMATIONS) or ""
+        self._informations_mode = options.get(CONF_INFORMATIONS_MODE) or MODE_LIGNES
+        self._lignes = list(options.get(CONF_INFORMATIONS_LIGNES) or [])
         self._alertes = Alertes(self._reglages, self._contacts, heure_locale)
         # Téléphone : sans app, domaine ou webhook, les appels sont désactivés
         # (un appel dû est seulement inscrit).
@@ -563,16 +573,21 @@ class Alerteur:
         return texte
 
     def texte_informations(self) -> str:
-        """Choix 5 du menu entrant : modèle des options, rendu maintenant."""
+        """Choix 5 du menu entrant : lignes ou modèle des options, rendus maintenant."""
+        if self._informations_mode != MODE_EXPERT:
+            try:
+                return composer(self._lignes, lecteur_hass(self._hass))
+            except Exception:  # filet : le menu entrant décroche quand même
+                _LOGGER.warning("Informations du menu entrant (lignes) indisponibles")
+                return INFORMATIONS_EN_ERREUR
         modele = str(self._informations).strip()
         if not modele:
             return INFORMATIONS_ABSENTES
         try:
-            rendu = Template(modele, self._hass).async_render(parse_result=False)
+            return rendre_modele(self._hass, modele)
         except TemplateError as err:
             _LOGGER.warning("Informations du menu entrant indisponibles : %s", err)
             return INFORMATIONS_EN_ERREUR
-        return str(rendu).strip() or INFORMATIONS_ABSENTES
 
     # ------------------------------------------------------------- effets
 

@@ -9,7 +9,15 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .centrale import Centrale
-from .const import DOMAIN, OPTIONS_PAR_DEFAUT
+from .const import (
+    CONF_INFORMATIONS,
+    CONF_INFORMATIONS_LIGNES,
+    CONF_INFORMATIONS_MODE,
+    DOMAIN,
+    MODE_EXPERT,
+    MODE_LIGNES,
+    OPTIONS_PAR_DEFAUT,
+)
 from .frontend import async_register_panel, async_unregister_panel
 from .services import enregistrer_actions
 from .websocket import enregistrer_commandes
@@ -29,7 +37,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """1.1 -> 1.2 : complète les options des alertes (0.2.0) sans toucher aux présentes."""
+    """1.1 -> 1.2 : complète les options des alertes (0.2.0) sans toucher aux présentes ;
+    1.2 -> 1.3 : ajoute le mode et les lignes du message d'informations."""
     if entry.version > 1:
         return False
     if entry.version == 1 and entry.minor_version < 2:
@@ -38,6 +47,17 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             options={**copy.deepcopy(OPTIONS_PAR_DEFAUT), **entry.options},
             minor_version=2,
         )
+    if entry.version == 1 and entry.minor_version < 3:
+        # 1.2 -> 1.3 : le message d'informations en lignes ; un modèle déjà
+        # écrit reste lu tel quel (mode expert).
+        options = dict(entry.options)
+        if CONF_INFORMATIONS_MODE not in options:
+            options[CONF_INFORMATIONS_MODE] = (
+                MODE_EXPERT if str(options.get(CONF_INFORMATIONS) or "").strip() else MODE_LIGNES
+            )
+        if CONF_INFORMATIONS_LIGNES not in options:
+            options[CONF_INFORMATIONS_LIGNES] = []
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=3)
     return True
 
 

@@ -47,6 +47,8 @@ from .const import (
     CONF_FENETRE_GROUPE,
     CONF_HEURE_NUIT,
     CONF_INFORMATIONS,
+    CONF_INFORMATIONS_LIGNES,
+    CONF_INFORMATIONS_MODE,
     CONF_MARCHE_AUTO,
     CONF_MODES,
     CONF_PROPOSER_DEPART,
@@ -96,7 +98,7 @@ class AlarmManagementConfigFlow(ConfigFlow, domain=DOMAIN):
     """Crée l'unique entrée avec les options par défaut."""
 
     VERSION = 1
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -383,6 +385,7 @@ class AlarmManagementOptionsFlow(OptionsFlow):
     """
 
     _en_attente: dict[str, Any]
+    _modele_initial: str
 
     def _reglages(self) -> dict[str, Any]:
         """Réglages en attente, lus de l'entrée à la première page ouverte."""
@@ -390,6 +393,7 @@ class AlarmManagementOptionsFlow(OptionsFlow):
             options = copy.deepcopy(OPTIONS_PAR_DEFAUT)
             options.update(copy.deepcopy(dict(self.config_entry.options)))
             self._en_attente = options
+            self._modele_initial = options.get(CONF_INFORMATIONS) or ""
         return self._en_attente
 
     async def async_step_init(
@@ -454,7 +458,18 @@ class AlarmManagementOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Valider et enregistrer : écrit toutes les pages d'un coup."""
-        return self.async_create_entry(data=copy.deepcopy(self._reglages()))
+        reglages = copy.deepcopy(self._reglages())
+        # Le mode et les lignes se règlent dans le panneau : on les relit dans
+        # l'entrée à l'instant d'écrire, pour ne pas remettre d'anciennes valeurs.
+        for cle in (CONF_INFORMATIONS_MODE, CONF_INFORMATIONS_LIGNES):
+            if cle in self.config_entry.options:
+                reglages[cle] = copy.deepcopy(self.config_entry.options[cle])
+        # Le modèle Jinja aussi s'enregistre depuis le panneau : celui du flux
+        # n'est écrit que si l'utilisateur l'a changé pendant ce flux.
+        modele = reglages.get(CONF_INFORMATIONS) or ""
+        if modele == self._modele_initial and CONF_INFORMATIONS in self.config_entry.options:
+            reglages[CONF_INFORMATIONS] = self.config_entry.options[CONF_INFORMATIONS]
+        return self.async_create_entry(data=reglages)
 
     def _erreurs_alertes(self, alertes: dict[str, Any]) -> dict[str, str]:
         """Erreurs de la page des alertes, par champ."""

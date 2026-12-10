@@ -6,7 +6,7 @@
 
 Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la **centrale d'alarme** de la maison : modes **Absent**, **Nuit** et **Vacances**, délais de sortie et d'entrée, capteurs typés (ouvertures, mouvement, sabotage, fumée, fuite), codes par personne avec code sous contrainte, clavier et télécommandes Zigbee, sirène, journal et panneau latéral. L'état de l'alarme survit aux redémarrages.
 
-> **Version 0.2.1 : lot 2, les alertes, avec les réglages en menu.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.2**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
+> **Version 0.2.2 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.3**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
 
 ## Table des matières
 
@@ -122,12 +122,12 @@ Valeurs par défaut :
 | Alertes et téléphone | Délai avant le premier appel, délai avant la personne suivante | 120 s, 180 s |
 | Alertes et téléphone | Durée de sonnerie, durée maximale d'un appel d'alerte | 30 s, 60 s |
 | Alertes et téléphone | Durée maximale d'un appel entrant | 300 s |
-| Alertes et téléphone | Message d'informations du menu entrant (modèle Jinja) | vide |
+| Alertes et téléphone | Message d'informations du menu entrant, **mode expert** (modèle Jinja) | vide |
 | Rodage | Mode rodage | **oui** |
 
 Les délais et durées vont de 0 à 3 600 s. Un mode désactivé n'accepte aucune mise en marche et n'a pas de capteur « Prête ».
 
-Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 600 s, la sonnerie de 10 à 120 s, la durée maximale d'un appel d'alerte de 20 à 300 s, celle d'un appel entrant de 60 à 1 800 s. Tant que l'app, le domaine SIP ou le webhook ne sont pas renseignés, les appels et le menu entrant sont désactivés et la chaîne d'alerte est indisponible ; **les notifications marchent quand même**. Le message d'informations est un modèle Jinja ; un modèle invalide est refusé dès la validation de la page. L'identifiant du webhook ne contient que des lettres, des chiffres, `-` et `_`.
+Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 600 s, la sonnerie de 10 à 120 s, la durée maximale d'un appel d'alerte de 20 à 300 s, celle d'un appel entrant de 60 à 1 800 s. Tant que l'app, le domaine SIP ou le webhook ne sont pas renseignés, les appels et le menu entrant sont désactivés et la chaîne d'alerte est indisponible ; **les notifications marchent quand même**. Le message d'informations en modèle Jinja n'est lu qu'en **mode expert** ; un modèle invalide est refusé dès la validation de la page. Le mode et le message par lignes se règlent dans le panneau (voir [Message d'informations](#message-dinformations-touche-5)). L'identifiant du webhook ne contient que des lettres, des chiffres, `-` et `_`.
 
 ### Sous-entrée Personne
 
@@ -141,7 +141,7 @@ Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 
 | Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
 | Numéro de téléphone | Enregistré au format `0033…` : numéro appelé par les alertes vocales, et numéro reconnu à l'appel entrant. |
 | Rang dans la cascade d'appels | **0 = hors cascade** (défaut : une personne n'entre dans la cascade que si on l'y met) ; 1 est prévenu en premier. Plusieurs personnes au même rang sont prévenues ensemble. |
-| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.2. |
+| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.3. |
 
 Deux personnes ne peuvent pas avoir le même code, ni un code égal au code maître d'un clavier.
 
@@ -198,7 +198,7 @@ Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reç
 
 ## Alertes
 
-Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.2** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
+Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.3** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
 
 ### Catégories
 
@@ -261,7 +261,7 @@ Si le code sous contrainte est saisi alors qu'une alerte est déjà ouverte (un 
 
 ### Service de secours
 
-Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.2.
+Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.3.
 
 ### Surveillance de la chaîne
 
@@ -311,10 +311,51 @@ Menu (numérotation conservée pour le lot 3) :
 | Touche | Lecture |
 |---|---|
 | **1** | état de l'alarme et dernier événement public (jamais une contrainte) |
-| **5** | informations maison : le modèle Jinja des options, rendu au décroché ; sinon « Aucune information configurée. » |
+| **5** | informations maison : le message d'informations (par lignes, ou modèle Jinja en mode expert), composé au décroché ; sinon « Aucune information configurée. » |
 | **0** | raccrocher |
 
-Ce menu change les numéros de l'ancien menu (1 batteries, 2 alarme, 3 température). À la mise en service, recopiez les textes batteries et température de l'automatisation actuelle dans le message d'informations : ils citent des entités de votre maison. **Aucune commande n'est possible par téléphone en 0.2.0** (ni marche, ni arrêt, ni acquittement : lot 3).
+Ce menu change les numéros de l'ancien menu (1 batteries, 2 alarme, 3 température). **Aucune commande n'est possible par téléphone en 0.2.x** (ni marche, ni arrêt, ni acquittement : lot 3).
+
+#### Message d'informations (touche 5)
+
+Depuis la 0.2.2, le message de la touche 5 s'écrit dans la carte **Informations (touche 5)** du panneau **Alarme**, réservée aux administrateurs, sous le journal. Fermée, elle montre le texte tel qu'il serait lu maintenant, avec un bouton **Modifier**. Ouverte, elle propose deux modes (**Lignes** et **Expert**), un aperçu en direct calculé par le même code que le téléphone, et les boutons **Enregistrer** et **Annuler**. L'enregistrement recharge l'intégration, comme les réglages. Fermée, la carte relit le message enregistré à chaque retour sur le panneau et recalcule le texte lu maintenant chaque minute.
+
+Le rechargement couperait la sirène et raccrocherait un appel en cours : **Enregistrer** est donc grisé tant qu'une alerte est ouverte, que l'alarme est déclenchée ou qu'un délai d'entrée court, et la carte affiche « Enregistrement impossible pendant une alerte ou un déclenchement. ».
+
+À l'enregistrement, seul le contenu du mode choisi doit être valide : au moins une ligne valide en mode Lignes, un modèle valide en mode Expert. Le contenu de l'autre mode n'est enregistré que s'il est valide lui aussi ; sinon, celui qui était enregistré reste. Un refus nomme la ligne (et le cas) en cause, par exemple « Ligne 2 : phrase invalide » ou « Ligne 1, cas 3 : contient invalide ».
+
+**Mode lignes.** Chaque ligne donne une phrase à lire :
+
+- une **entité**, et facultativement un **attribut** de cette entité ;
+- le nombre de **décimales** (0 à 3, ou **Telles quelles** par défaut) : une valeur numérique est arrondie ; **une valeur texte avec des décimales demandées est traitée comme inconnue**, donc pour une valeur texte, laissez « Telles quelles » ;
+- la **phrase**, où `{valeur}` est remplacé par la valeur ;
+- **Si inconnu** : la phrase lue quand la valeur n'est pas disponible ;
+- des **cas** « si la valeur contient… », avec leurs textes, pour dire autre chose selon la valeur (**Ajouter un cas**, **Supprimer le cas**). Les cas ne se déplacent pas : ajoutez-les dans l'ordre voulu, car le premier cas qui correspond l'emporte.
+
+Les lignes se déplacent, se suppriment, et **Ajouter une ligne** en crée une (12 lignes au plus). Un texte fait 300 caractères au plus, et une phrase ne peut pas être vide ni faite d'espaces ; une ligne a 6 cas au plus, et un cas 6 textes au plus.
+
+Règles du texte lu :
+
+- un nombre est arrondi selon les décimales et écrit avec une virgule (20,5) ;
+- « contient » ignore la casse, et le premier cas qui correspond l'emporte ;
+- une valeur inconnue (`unknown`, `unavailable`, entité absente, ou non numérique quand des décimales sont demandées) donne la phrase **Si inconnu**, ou **omet la ligne** si cette phrase est vide ;
+- les phrases ne passent jamais par le moteur de modèles : seul `{valeur}` est remplacé ;
+- les lignes sont lues à la suite, séparées par une espace ;
+- sans ligne, le message est « Aucune information configurée. » ; si toutes les lignes sont omises, « Informations indisponibles. ».
+
+Exemple de message de trois lignes (entités génériques, à remplacer par les vôtres) :
+
+| Ligne | Entité (attribut) | Décimales | Phrase | Cas |
+|---|---|---|---|---|
+| 1 | `sensor.batterie_soc` | 0 | « La batterie est à {valeur} pour cent. » | aucun |
+| 2 | `sensor.onduleur_etat` | Telles quelles | « L'onduleur est {valeur}. » | contient « décharg » : « La maison est sur batterie. » ; contient « charg » : « L'onduleur charge la batterie. » ; contient « inject » : « L'onduleur injecte sur le réseau. » |
+| 3 | `climate.salon` (`current_temperature`) | 1 | « Il fait {valeur} degrés dans le salon. » | aucun |
+
+Avec 87 % de batterie, l'onduleur en « Charge » et 20,5 degrés au salon, le message lu est : « La batterie est à 87 pour cent. L'onduleur charge la batterie. Il fait 20,5 degrés dans le salon. » Le cas « décharg » est placé **avant** « charg » : « Décharge » contient aussi « charg », et le premier cas qui correspond l'emporte.
+
+**Mode expert.** Le modèle Jinja des options, appelé **Message d'informations (mode expert)** dans la page **Alertes et téléphone**, n'est lu qu'en mode expert. Le mode et les lignes ne se règlent que dans le panneau. Le modèle s'écrit aux deux endroits : **Valider et enregistrer** n'écrit celui des réglages que s'il a été changé pendant ces réglages, sinon celui que le panneau a enregistré entre-temps est gardé.
+
+**Mise à jour vers la 0.2.2.** Une installation dont le message Jinja n'est pas vide passe en mode expert : son message continue d'être lu tel quel. Sinon, elle passe en mode lignes, sans ligne. Pour une nouvelle mise en service, recopiez les textes batteries et température de l'automatisation actuelle sous forme de lignes : ils citent des entités de votre maison.
 
 ## Mise en service de la 0.2.0
 
@@ -323,7 +364,7 @@ Ce menu change les numéros de l'ancien menu (1 batteries, 2 alarme, 3 températ
 1. **Mettre à jour** l'intégration par HACS (sans redémarrer tout de suite).
 2. **Supprimer** `automation.menu_vocal_sur_appel_entrant`, **avant** le redémarrage qui charge la 0.2.0.
 3. **Redémarrer** Home Assistant.
-4. **Régler** : dans les réglages, page **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours, message d'informations) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
+4. **Régler** : dans les réglages, page **Alertes et téléphone** (app ha-sip-ng, domaine SIP, compte, webhook global repris de ha-sip-ng, capteur d'enregistrement, service de secours) ; le message d'informations de la touche 5 se règle dans la carte **Informations (touche 5)** du panneau (voir [Message d'informations](#message-dinformations-touche-5)) ; puis, sur chaque personne, son **rang** dans la cascade et ses **canaux**.
 5. **Essayer**, en gardant le [mode rodage](#mode-rodage) actif au début :
    - le menu entrant (appelez depuis un numéro connu : touches 1, 5 et 0) ;
    - le bouton **Essai de la chaîne d'alerte** : notification et appel vers le premier rang, une fois en tapant 1, une fois sans répondre (messagerie) ;
@@ -503,7 +544,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Limites connues
 
-- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.2 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
+- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.3 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
 - **Un seul appel à la fois** (ligne OVH Découverte) : un appel entrant pendant un appel d'alerte trouve la ligne occupée, et les appels d'alerte attendent la fin d'un appel entrant.
 - Le menu entrant est en **lecture seule** : pas de marche, d'arrêt ni d'acquittement par téléphone avant le lot 3.
 - Les **notifications critiques** ne sonnent en mode silencieux que si l'iPhone l'autorise pour l'application Companion.
@@ -538,7 +579,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Feuille de route
 
-Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.2), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
+Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.3), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
 
 ## Changelog
 

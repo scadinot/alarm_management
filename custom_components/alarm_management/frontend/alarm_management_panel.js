@@ -31,11 +31,23 @@ const CODE_MAX = 12;
 const OUBLI_CODE_MS = 30 * 1000;
 // Centrale absente (entrée déchargée) : nouvel essai d'abonnement.
 const RELANCE_MS = 10 * 1000;
+// Carte d'informations fermée : le texte lu maintenant est recalculé chaque minute.
+const RAFRAICHIR_INFOS_MS = 60 * 1000;
+// Message d'informations (touche 5) : limites du schéma de l'intégration.
+const MAX_LIGNES = 12;
+const MAX_CAS = 6;
+const MAX_TEXTE = 300;
+const ERREURS_LIGNE = {
+  entite_invalide: 'Entité à choisir (forme domaine.objet).',
+  phrase_vide: 'Phrase à écrire.',
+  ligne_invalide: 'Ligne invalide.',
+};
 
 /* ------------------------------------------------------------- formats */
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const texteErreur = (e) => (e && (e.message || e.code)) || String(e);
+const ligneVide = () => ({ entite: '', attribut: '', decimales: '', phrase: '', si_inconnu: '', cas: [] });
 
 /* ---------------------------------------------------------------- style */
 
@@ -110,6 +122,30 @@ const STYLE = `
   th { font-weight: 500; color: var(--secondary-text-color); font-size: 13px; }
   td.quand { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--secondary-text-color); }
   .muet { color: var(--secondary-text-color); }
+  .contenu { display: flex; flex-direction: column; gap: 20px; }
+  .zone-informations:empty { display: none; }
+  .informations h3 { margin: 16px 0 8px; font-size: 14px; font-weight: 500; }
+  .informations input[type=text], .informations textarea { width: 100%; min-height: 36px; padding: 6px 10px;
+    border-radius: 8px; font: inherit; border: 1px solid var(--divider-color);
+    background: var(--primary-background-color); color: var(--primary-text-color); }
+  .informations label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  .informations label.choix { flex-direction: row; align-items: center; gap: 6px; font-size: 14px; }
+  .informations .modes { display: flex; gap: 16px; border: 0; margin: 0 0 12px; padding: 0; }
+  .informations textarea.modele { min-height: 220px; font-family: var(--code-font-family, monospace); font-size: 13px; }
+  .fiche { margin: 0 0 12px; padding: 12px; border: 1px solid var(--divider-color); border-radius: 8px; }
+  .fiche legend { padding: 0 6px; font-weight: 500; }
+  .champs { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .champs .large { grid-column: 1 / -1; }
+  .un-cas { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end;
+    margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--divider-color); }
+  .fiche .boutons { margin-top: 10px; }
+  .valeur-ligne { margin: 10px 0 0; }
+  .apercu { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--primary-background-color);
+    line-height: 1.5; white-space: pre-wrap; }
+  .apercu.erreur { color: var(--error-color, #db4437); }
+  .informations .avis { margin-top: 12px; }
+  .editeur-infos { margin: 0; padding: 0; border: 0; min-width: 0; }
+  .editeur-infos > .boutons { margin-top: 16px; }
   @media (max-width: 600px) {
     main { padding: 12px; }
     .etat-nom { font-size: 28px; }
@@ -142,6 +178,21 @@ class AlarmManagementPanel extends HTMLElement {
     this._jetonJournal = 0;
     this._desabonner = null;
     this._relance = null;
+    // Message d'informations (administrateur) : copie enregistrée, brouillon de la
+    // carte ouverte (champs tels que saisis), aperçu et avis propres à la carte.
+    this._infosDemandees = false;
+    this._infosEnregistrees = null;
+    this._infos = null; // brouillon, seulement quand la carte est ouverte
+    this._chargementInfos = false;
+    this._infosEnErreur = null; // lecture du message enregistré impossible
+    this._enregistrement = false;
+    this._avisInfos = null;
+    this._apercu = null; // { texte } ou { erreur }
+    this._resultatsLignes = new WeakMap(); // ligne du brouillon -> { valeur, phrase, erreur }
+    this._attenteApercu = null;
+    this._minuterieInfos = null; // recalcul du texte lu maintenant, carte fermée
+    this._jetonInfos = 0;
+    this._jetonApercu = 0;
     // Reconnexion à HA : l'ancien abonnement est mort avec l'ancienne connexion. Son
     // désabonnement n'est pas envoyé (l'identifiant peut appartenir à un autre
     // abonnement de la nouvelle connexion) ; il est oublié, puis refait.
@@ -161,6 +212,11 @@ class AlarmManagementPanel extends HTMLElement {
       this._rendre();
       this._abonner();
     }
+    // Carte d'informations : texte lu maintenant, demandé une fois (pas à chaque état).
+    if (!this._infosDemandees && this._estAdmin()) {
+      this._infosDemandees = true;
+      this._lireInformations(false);
+    }
   }
   get hass() { return this._hass; }
   _estAdmin() { return !!(this._hass && this._hass.user && this._hass.user.is_admin); }
@@ -177,6 +233,14 @@ class AlarmManagementPanel extends HTMLElement {
     this._connecte = true;
     this._minuterie = setInterval(() => this._decompter(), 1000);
     this._abonner();
+    // Retour sur le panneau : carte ouverte, l'aperçu annulé au départ est refait ;
+    // carte fermée, le message enregistré est relu (il a pu changer entre-temps).
+    if (this._infosDemandees && this._estAdmin()) {
+      if (this._infos) this._demanderApercu();
+      else if (!this._chargementInfos) this._lireInformations(false);
+    }
+    clearInterval(this._minuterieInfos);
+    this._minuterieInfos = setInterval(() => this._rafraichirInformations(), RAFRAICHIR_INFOS_MS);
   }
 
   disconnectedCallback() {
@@ -185,6 +249,10 @@ class AlarmManagementPanel extends HTMLElement {
     this._lacher();
     this._oublierCode();
     this._oublierCodeAlerte();
+    clearTimeout(this._attenteApercu);
+    this._attenteApercu = null;
+    clearInterval(this._minuterieInfos);
+    this._minuterieInfos = null;
   }
 
   /* --------------------------------------------------------- données */
@@ -248,13 +316,18 @@ class AlarmManagementPanel extends HTMLElement {
       this._forcer = null;
       this._oublierCode();
       this._rendre();
+      this._rendreBlocage();
       return;
     }
     this._etat = etat;
     this._recu = Date.now();
     this._indispo = null;
     this._rendre();
+    this._rendreBlocage();
     this._chargerJournal();
+    // Message d'informations illisible au chargement (centrale absente) : relu
+    // quand la centrale revient.
+    if (this._infosEnErreur && !this._infos && !this._chargementInfos) this._lireInformations(false);
   }
 
   async _chargerJournal() {
@@ -397,13 +470,253 @@ class AlarmManagementPanel extends HTMLElement {
     this._rendreCode();
   }
 
+  /* ------------------------------------------- message d'informations */
+
+  // Brouillon : les champs tels que saisis (décimales et « contient » en texte).
+  _versBrouillon(infos) {
+    const texte = (v) => (typeof v === 'string' ? v : '');
+    const objet = (v) => (v && typeof v === 'object' ? v : {});
+    const i = objet(infos);
+    return {
+      mode: i.mode === 'expert' ? 'expert' : 'lignes',
+      modele: texte(i.modele),
+      lignes: (Array.isArray(i.lignes) ? i.lignes : []).map((x) => {
+        const l = objet(x);
+        return {
+          entite: texte(l.entite),
+          attribut: texte(l.attribut),
+          decimales: Number.isInteger(l.decimales) ? String(l.decimales) : '',
+          phrase: texte(l.phrase),
+          si_inconnu: texte(l.si_inconnu),
+          cas: (Array.isArray(l.cas) ? l.cas : []).map((y) => {
+            const c = objet(y);
+            return { contient: (Array.isArray(c.contient) ? c.contient : []).map(texte).join(', '), phrase: texte(c.phrase) };
+          }),
+        };
+      }),
+    };
+  }
+
+  // Brouillon vers la commande (aperçu et enregistrement) : champs facultatifs
+  // envoyés seulement s'ils sont remplis ; toutes les lignes, dans l'ordre, pour
+  // que la réponse de l'aperçu corresponde ligne à ligne.
+  _versCommande(brouillon) {
+    return {
+      mode: brouillon.mode,
+      modele: brouillon.modele,
+      lignes: brouillon.lignes.map((l) => {
+        const ligne = { entite: l.entite.trim(), phrase: l.phrase };
+        if (l.attribut.trim()) ligne.attribut = l.attribut.trim();
+        if (/^[0-3]$/.test(l.decimales)) ligne.decimales = Number(l.decimales);
+        // Un cas laissé entièrement vide n'est pas envoyé.
+        const cas = l.cas
+          .map((c) => ({ contient: c.contient.split(',').map((t) => t.trim()).filter(Boolean), phrase: c.phrase }))
+          .filter((c) => c.contient.length || c.phrase.trim());
+        if (cas.length) ligne.cas = cas;
+        if (l.si_inconnu.trim()) ligne.si_inconnu = l.si_inconnu;
+        return ligne;
+      }),
+    };
+  }
+
+  // Lecture du message enregistré ; `ouvrir` : la carte s'ouvre ensuite sur un
+  // brouillon. Le texte lu maintenant est recalculé dans les deux cas.
+  async _lireInformations(ouvrir) {
+    if (!this._hass || !this._estAdmin()) return;
+    const jeton = ++this._jetonInfos;
+    this._chargementInfos = true;
+    this._rendreInformations();
+    let lu = null;
+    try {
+      lu = await this._hass.callWS({ type: 'alarm_management/informations' });
+    } catch (e) {
+      if (jeton !== this._jetonInfos) return;
+      this._infosEnErreur = texteErreur(e);
+    }
+    if (jeton !== this._jetonInfos) return;
+    this._chargementInfos = false;
+    if (lu) {
+      this._infosEnErreur = null;
+      this._infosEnregistrees = this._versBrouillon(lu);
+      if (ouvrir) this._infos = this._versBrouillon(lu);
+    }
+    this._rendreInformations(this._infos ? '[data-champ="mode"]:checked' : null);
+    this._calculerApercu();
+  }
+
+  _ouvrirInformations() {
+    if (this._infos || this._chargementInfos) return;
+    this._avisInfos = null;
+    this._lireInformations(true);
+  }
+
+  // Annuler : le brouillon est abandonné, le texte enregistré revient.
+  _fermerInformations() {
+    if (this._enregistrement) return;
+    this._infos = null;
+    this._avisInfos = null;
+    this._apercu = null; // l'aperçu du brouillon n'est pas montré comme texte enregistré
+    this._rendreInformations('[data-action="infos-modifier"]');
+    this._calculerApercu();
+  }
+
+  // Minuterie du panneau affiché : carte fermée, le texte lu maintenant suit les
+  // valeurs des entités sans geste de l'utilisateur.
+  _rafraichirInformations() {
+    if (!this._infos && !this._chargementInfos && this._infosEnregistrees) this._calculerApercu();
+  }
+
+  // « Enregistrer » recharge l'intégration (sirène coupée, appel raccroché) :
+  // impossible tant qu'une alerte est ouverte, que l'alarme est déclenchée ou
+  // qu'un délai d'entrée court.
+  _enregistrementBloque() {
+    const e = this._etat;
+    return !!(e && ((e.alertes || []).length || e.etat === 'triggered' || e.etat === 'pending'));
+  }
+
+  // Aperçu après une courte pause : une frappe rapide ne fait qu'une demande.
+  _demanderApercu() {
+    clearTimeout(this._attenteApercu);
+    this._attenteApercu = setTimeout(() => {
+      this._attenteApercu = null;
+      this._calculerApercu();
+    }, 400);
+  }
+
+  async _calculerApercu() {
+    clearTimeout(this._attenteApercu);
+    this._attenteApercu = null;
+    const brouillon = this._infos || this._infosEnregistrees;
+    if (!this._hass || !this._estAdmin() || !brouillon) return;
+    const jeton = ++this._jetonApercu;
+    const lignes = brouillon.lignes.slice(); // résultats rattachés aux lignes, pas aux positions
+    let apercu;
+    const resultats = new WeakMap();
+    try {
+      const r = await this._hass.callWS({ type: 'alarm_management/apercu_informations', ...this._versCommande(brouillon) });
+      if (r && r.erreur != null) apercu = { erreur: `Erreur du modèle : ${r.erreur}` };
+      else apercu = { texte: r && r.texte != null ? String(r.texte) : '' };
+      ((r && Array.isArray(r.lignes)) ? r.lignes : []).forEach((res, k) => {
+        if (lignes[k] && res && typeof res === 'object') resultats.set(lignes[k], res);
+      });
+    } catch (e) {
+      apercu = { erreur: `Aperçu indisponible : ${texteErreur(e)}` };
+    }
+    if (jeton !== this._jetonApercu) return;
+    this._apercu = apercu;
+    this._resultatsLignes = resultats;
+    this._rendreApercu();
+  }
+
+  async _enregistrerInformations() {
+    if (!this._infos || this._enregistrement || !this._estAdmin() || this._enregistrementBloque()) return;
+    clearTimeout(this._attenteApercu);
+    this._attenteApercu = null;
+    const commande = this._versCommande(this._infos);
+    this._enregistrement = true;
+    this._avisInfos = null;
+    this._rendreInformations();
+    let copie = null;
+    try {
+      const enregistre = await this._hass.callWS({ type: 'alarm_management/enregistrer_informations', ...commande });
+      // Copie locale : le triplet que le serveur a réellement enregistré (le
+      // contenu invalide de l'autre mode n'est pas écrit, l'ancien reste).
+      copie = this._versBrouillon(enregistre);
+    } catch (e) {
+      // Message du serveur, en français, qui nomme la ligne (et le cas) en cause.
+      this._avisInfos = { type: 'erreur', texte: `Enregistrement refusé : ${texteErreur(e)}` };
+    }
+    this._enregistrement = false;
+    if (copie) {
+      // L'intégration se recharge : le texte lu maintenant est recalculé à partir
+      // de ce qui vient d'être enregistré, sans relire l'entrée en plein rechargement.
+      this._infosEnregistrees = copie;
+      this._infos = null;
+      this._avisInfos = { type: 'ok', texte: "Message d'informations enregistré." };
+      this._rendreInformations('[data-action="infos-modifier"]');
+    } else {
+      this._rendreInformations('[data-action="infos-enregistrer"]');
+    }
+    this._calculerApercu();
+  }
+
+  // Gestes de structure : le brouillon change de forme, la carte est redessinée.
+  _actionInformations(action, donnees) {
+    if (action === 'infos-modifier') { this._ouvrirInformations(); return; }
+    if (action === 'infos-annuler') { this._fermerInformations(); return; }
+    if (action === 'infos-enregistrer') { this._enregistrerInformations(); return; }
+    const b = this._infos;
+    if (!b || this._enregistrement) return;
+    const i = Number(donnees.index);
+    const ligne = b.lignes[i];
+    let focus;
+    if (action === 'infos-ajouter-ligne') {
+      if (b.lignes.length >= MAX_LIGNES) return;
+      b.lignes.push(ligneVide());
+      focus = `[data-champ="entite"][data-index="${b.lignes.length - 1}"]`;
+    } else if (!ligne) {
+      return;
+    } else if (action === 'infos-supprimer-ligne') {
+      b.lignes.splice(i, 1);
+      focus = '[data-action="infos-ajouter-ligne"]';
+    } else if (action === 'infos-monter' || action === 'infos-descendre') {
+      const j = action === 'infos-monter' ? i - 1 : i + 1;
+      if (j < 0 || j >= b.lignes.length) return;
+      [b.lignes[i], b.lignes[j]] = [b.lignes[j], b.lignes[i]];
+      // Le focus suit la ligne déplacée ; arrivée au bord, l'autre bouton.
+      const bord = action === 'infos-monter' ? j === 0 : j === b.lignes.length - 1;
+      const bouton = bord ? (action === 'infos-monter' ? 'infos-descendre' : 'infos-monter') : action;
+      focus = `[data-action="${bouton}"][data-index="${j}"]`;
+    } else if (action === 'infos-ajouter-cas') {
+      if (ligne.cas.length >= MAX_CAS) return;
+      ligne.cas.push({ contient: '', phrase: '' });
+      focus = `[data-champ="contient"][data-index="${i}"][data-cas="${ligne.cas.length - 1}"]`;
+    } else if (action === 'infos-supprimer-cas') {
+      const k = Number(donnees.cas);
+      if (!ligne.cas[k]) return;
+      ligne.cas.splice(k, 1);
+      focus = `[data-action="infos-ajouter-cas"][data-index="${i}"]`;
+    } else {
+      return;
+    }
+    this._rendreInformations(focus);
+    this._demanderApercu();
+  }
+
+  // Frappe dans un champ : le brouillon suit, la carte n'est pas redessinée.
+  _saisirInformation(champ) {
+    const b = this._infos;
+    if (!b || this._enregistrement) return;
+    const nom = champ.dataset.champ;
+    if (nom === 'modele') {
+      b.modele = champ.value;
+    } else {
+      const index = Number(champ.dataset.index);
+      const ligne = b.lignes[index];
+      if (!ligne) return;
+      if (nom === 'contient' || nom === 'phrase-cas') {
+        const cas = ligne.cas[Number(champ.dataset.cas)];
+        if (!cas) return;
+        if (nom === 'contient') cas.contient = champ.value;
+        else cas.phrase = champ.value;
+      } else if (['entite', 'attribut', 'decimales', 'phrase', 'si_inconnu'].includes(nom)) {
+        ligne[nom] = champ.value;
+        if (nom === 'entite') this._rendreAttributs(index);
+      } else {
+        return; // le mode est un geste de structure, traité au `change`
+      }
+    }
+    this._demanderApercu();
+  }
+
   /* --------------------------------------------------------- événements */
 
   _surClic(ev) {
     const cible = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
     if (!cible || cible.disabled) return;
     const { action, valeur } = cible.dataset;
-    if (action === 'chiffre') this._taper(valeur);
+    if (action.startsWith('infos-')) this._actionInformations(action, cible.dataset);
+    else if (action === 'chiffre') this._taper(valeur);
     else if (action === 'effacer') this._effacer();
     else if (action === 'armer') this._armer(valeur, false);
     else if (action === 'forcer') this._armer(valeur, true);
@@ -422,7 +735,12 @@ class AlarmManagementPanel extends HTMLElement {
   }
 
   // Code d'acquittement en cours de frappe : oublié après OUBLI_CODE_MS, comme le pavé.
+  // Champ de la carte d'informations : le brouillon suit la frappe, sans redessiner.
   _surSaisie(ev) {
+    if (ev.target && ev.target.dataset && ev.target.dataset.champ) {
+      this._saisirInformation(ev.target);
+      return;
+    }
     if (!(ev.target && ev.target.classList && ev.target.classList.contains('code-alerte'))) return;
     clearTimeout(this._oubliAlerte);
     this._oubliAlerte = ev.target.value
@@ -430,6 +748,15 @@ class AlarmManagementPanel extends HTMLElement {
   }
 
   _surChangement(ev) {
+    // Choix Lignes / Expert : geste de structure, la carte est redessinée.
+    if (ev.target && ev.target.dataset && ev.target.dataset.champ === 'mode') {
+      if (this._infos && (ev.target.value === 'lignes' || ev.target.value === 'expert')) {
+        this._infos.mode = ev.target.value;
+        this._rendreInformations('[data-champ="mode"]:checked');
+        this._demanderApercu();
+      }
+      return;
+    }
     if (ev.target && ev.target.dataset && ev.target.dataset.action === 'filtre') {
       this._filtre = ev.target.value;
       this._journal = null;
@@ -476,7 +803,24 @@ class AlarmManagementPanel extends HTMLElement {
     if (noeud) noeud.textContent = this._texteDelai();
   }
 
+  // Squelette construit une seule fois : barre, puis `<main>` avec `.contenu`
+  // (redessiné à chaque état par `_rendre`) et `.zone-informations` (écrite
+  // seulement par `_rendreInformations`, pour ne jamais perdre la saisie).
+  _squelette() {
+    this.shadowRoot.innerHTML = `
+      <style>${STYLE}</style>
+      <div class="barre"><ha-menu-button></ha-menu-button><span>Alarme</span></div>
+      <main>
+        <div class="contenu"></div>
+        <div class="zone-informations"></div>
+      </main>`;
+    const menu = this.shadowRoot.querySelector('ha-menu-button');
+    if (menu) { menu.hass = this._hass; menu.narrow = this._narrow; }
+    this._rendreInformations();
+  }
+
   _rendre() {
+    if (!this.shadowRoot.querySelector('.contenu')) this._squelette();
     const actif = this.shadowRoot.activeElement;
     const focusCode = !!(actif && actif.classList && actif.classList.contains('code'));
     // Code d'acquittement en cours de frappe : gardé dans le champ seulement, le temps du rendu.
@@ -513,12 +857,9 @@ class AlarmManagementPanel extends HTMLElement {
           <div class="journal"></div>
         </section>`;
     }
-    this.shadowRoot.innerHTML = `
-      <style>${STYLE}</style>
-      <div class="barre"><ha-menu-button></ha-menu-button><span>Alarme</span></div>
-      <main aria-busy="${this._occupe}">${contenu}</main>`;
-    const menu = this.shadowRoot.querySelector('ha-menu-button');
-    if (menu) { menu.hass = this._hass; menu.narrow = this._narrow; }
+    const zone = this.shadowRoot.querySelector('.contenu');
+    zone.setAttribute('aria-busy', String(this._occupe));
+    zone.innerHTML = contenu;
     this._rendreJournal();
     const champ = this.shadowRoot.querySelector('.code-alerte');
     if (champ && codeAlerte) champ.value = codeAlerte;
@@ -709,6 +1050,192 @@ class AlarmManagementPanel extends HTMLElement {
       zone.innerHTML = `<table><thead><tr><th scope="col">Quand</th><th scope="col">Événement</th>`
         + `<th scope="col" class="par">Par</th></tr></thead><tbody>${lignes}</tbody></table>`;
     }
+  }
+
+  // Carte « Informations (touche 5) », administrateur seulement. Seule à écrire
+  // `.zone-informations` ; appelée aux gestes de structure, jamais à chaque état.
+  // `focus` : sélecteur du champ ou bouton qui reprend le focus après le rendu.
+  _rendreInformations(focus) {
+    const zone = this.shadowRoot.querySelector('.zone-informations');
+    if (!zone) return;
+    if (!this._estAdmin()) {
+      zone.innerHTML = '';
+      return;
+    }
+    const ouvert = !!this._infos;
+    const avis = this._avisInfos
+      ? `<div class="avis ${this._avisInfos.type}" role="${this._avisInfos.type === 'erreur' ? 'alert' : 'status'}">${esc(this._avisInfos.texte)}</div>`
+      : '';
+    let corps;
+    if (ouvert) {
+      corps = this._rendreEditeur(avis);
+    } else {
+      const lecture = this._infosEnErreur
+        ? `<p class="avis erreur" role="alert">Message d'informations illisible : ${esc(this._infosEnErreur)}</p>` : '';
+      const texte = this._infosEnErreur && !this._infosEnregistrees ? '' : `
+        <p class="discret">Texte lu maintenant à la touche 5 :</p>
+        <p class="apercu" aria-live="polite"></p>`;
+      corps = `${texte}${lecture}${avis}`;
+    }
+    const modifier = ouvert ? ''
+      : `<button type="button" class="action" data-action="infos-modifier"${this._chargementInfos ? ' disabled' : ''}>Modifier</button>`;
+    zone.innerHTML = `
+      <section class="carte informations" aria-labelledby="titre-informations">
+        <div class="entete-carte">
+          <h2 id="titre-informations">Informations (touche 5)</h2>
+          ${modifier}
+        </div>
+        ${corps}
+      </section>`;
+    this._rendreApercu();
+    this._rendreBlocage();
+    const cible = focus ? this.shadowRoot.querySelector(focus) : null;
+    if (cible && !cible.disabled) cible.focus();
+  }
+
+  // Blocage de l'enregistrement, suivi à chaque état reçu sans redessiner la
+  // carte (la saisie en cours est gardée).
+  _rendreBlocage() {
+    const bloque = this._enregistrementBloque();
+    const bouton = this.shadowRoot.querySelector('[data-action="infos-enregistrer"]');
+    if (bouton) bouton.disabled = bloque;
+    const avis = this.shadowRoot.querySelector('.blocage-infos');
+    if (avis) avis.hidden = !bloque;
+  }
+
+  _rendreEditeur(avis) {
+    const b = this._infos;
+    const occupe = this._enregistrement ? ' disabled' : '';
+    const choix = (valeur, nom) => `<label class="choix"><input type="radio" name="infos-mode" value="${valeur}" data-champ="mode"${b.mode === valeur ? ' checked' : ''}>${nom}</label>`;
+    let editeur;
+    if (b.mode === 'expert') {
+      editeur = `
+          <label>Modèle Jinja, lu seulement en mode Expert
+            <textarea class="modele" data-champ="modele" spellcheck="false" autocomplete="off">${esc(b.modele)}</textarea>
+          </label>`;
+    } else {
+      const plein = b.lignes.length >= MAX_LIGNES;
+      const fiches = b.lignes.map((l, i) => this._rendreFiche(l, i, b.lignes.length)).join('');
+      editeur = `
+          ${fiches || '<p class="muet">Aucune ligne pour l’instant.</p>'}
+          <datalist id="infos-entites">${this._optionsEntites()}</datalist>
+          <div class="boutons">
+            <button type="button" class="action" data-action="infos-ajouter-ligne"${plein ? ' disabled' : ''}>+ Ajouter une ligne</button>
+          </div>
+          ${plein ? `<p class="discret">${MAX_LIGNES} lignes au plus.</p>` : ''}`;
+    }
+    return `
+        <fieldset class="editeur-infos"${occupe}>
+          <fieldset class="modes">
+            <legend class="discret">Mode du message</legend>
+            ${choix('lignes', 'Lignes')}
+            ${choix('expert', 'Expert')}
+          </fieldset>
+          ${editeur}
+          <h3>Aperçu</h3>
+          <p class="apercu"></p>
+          ${avis}
+          <p class="avis erreur blocage-infos" role="status" hidden>Enregistrement impossible pendant une alerte ou un déclenchement.</p>
+          <div class="boutons">
+            <button type="button" class="action principal" data-action="infos-enregistrer">Enregistrer</button>
+            <button type="button" class="action" data-action="infos-annuler">Annuler</button>
+          </div>
+        </fieldset>`;
+  }
+
+  _rendreFiche(l, i, nombre) {
+    const num = i + 1;
+    const decimales = ['', '0', '1', '2', '3'].map((v) => `<option value="${v}"${l.decimales === v ? ' selected' : ''}>${v === '' ? 'Telles quelles' : v}</option>`).join('');
+    const cas = l.cas.map((c, k) => `
+            <div class="un-cas">
+              <label>Si la valeur contient (textes séparés par des virgules)
+                <input type="text" data-champ="contient" data-index="${i}" data-cas="${k}" value="${esc(c.contient)}" autocomplete="off">
+              </label>
+              <label>Phrase de ce cas
+                <input type="text" data-champ="phrase-cas" data-index="${i}" data-cas="${k}" value="${esc(c.phrase)}" maxlength="${MAX_TEXTE}" autocomplete="off">
+              </label>
+              <div><button type="button" class="petit" data-action="infos-supprimer-cas" data-index="${i}" data-cas="${k}" aria-label="Supprimer le cas ${k + 1} de la ligne ${num}">Supprimer le cas</button></div>
+            </div>`).join('');
+    return `
+          <fieldset class="fiche">
+            <legend>Ligne ${num}</legend>
+            <div class="champs">
+              <label>Entité
+                <input type="text" list="infos-entites" data-champ="entite" data-index="${i}" value="${esc(l.entite)}" autocomplete="off" spellcheck="false" placeholder="sensor.temperature_sejour">
+              </label>
+              <label>Attribut (facultatif)
+                <input type="text" list="infos-attributs-${i}" data-champ="attribut" data-index="${i}" value="${esc(l.attribut)}" maxlength="${MAX_TEXTE}" autocomplete="off" spellcheck="false">
+              </label>
+              <datalist id="infos-attributs-${i}">${this._optionsAttributs(l.entite)}</datalist>
+              <label>Décimales
+                <select data-champ="decimales" data-index="${i}">${decimales}</select>
+              </label>
+              <label class="large">Phrase ({valeur} est remplacé par la valeur)
+                <input type="text" data-champ="phrase" data-index="${i}" value="${esc(l.phrase)}" maxlength="${MAX_TEXTE}" autocomplete="off" placeholder="La température du séjour est de {valeur} degrés.">
+              </label>
+              <label class="large">Si inconnu (vide : la ligne est omise)
+                <input type="text" data-champ="si_inconnu" data-index="${i}" value="${esc(l.si_inconnu)}" maxlength="${MAX_TEXTE}" autocomplete="off">
+              </label>
+            </div>
+            ${cas}
+            <div class="boutons">
+              <button type="button" class="petit" data-action="infos-ajouter-cas" data-index="${i}"${l.cas.length >= MAX_CAS ? ' disabled' : ''} aria-label="Ajouter un cas à la ligne ${num}">+ Ajouter un cas</button>
+              <button type="button" class="petit" data-action="infos-monter" data-index="${i}"${i === 0 ? ' disabled' : ''} aria-label="Monter la ligne ${num}">Monter</button>
+              <button type="button" class="petit" data-action="infos-descendre" data-index="${i}"${i === nombre - 1 ? ' disabled' : ''} aria-label="Descendre la ligne ${num}">Descendre</button>
+              <button type="button" class="petit" data-action="infos-supprimer-ligne" data-index="${i}" aria-label="Supprimer la ligne ${num}">Supprimer</button>
+            </div>
+            <p class="valeur-ligne discret" data-index="${i}"></p>
+          </fieldset>`;
+  }
+
+  // Liste de choix des entités : identifiants triés, nom en étiquette.
+  _optionsEntites() {
+    const etats = (this._hass && this._hass.states) || {};
+    return Object.keys(etats).sort().map((id) => {
+      const attributs = etats[id] && etats[id].attributes;
+      const nom = attributs && attributs.friendly_name;
+      return `<option value="${esc(id)}"${nom ? ` label="${esc(nom)}"` : ''}></option>`;
+    }).join('');
+  }
+
+  _optionsAttributs(entite) {
+    const etats = (this._hass && this._hass.states) || {};
+    const id = String(entite).trim();
+    const etat = Object.prototype.hasOwnProperty.call(etats, id) ? etats[id] : null;
+    const attributs = etat && etat.attributes ? Object.keys(etat.attributes).sort() : [];
+    return attributs.map((a) => `<option value="${esc(a)}"></option>`).join('');
+  }
+
+  // Entité changée pendant la frappe : seule la liste des attributs de la ligne suit.
+  _rendreAttributs(index) {
+    const liste = this.shadowRoot.getElementById(`infos-attributs-${index}`);
+    const ligne = this._infos && this._infos.lignes[index];
+    if (liste && ligne) liste.innerHTML = this._optionsAttributs(ligne.entite);
+  }
+
+  // Aperçu : seuls `.apercu` et, par ligne, `.valeur-ligne` sont mis à jour
+  // (en texte : rien n'est interprété comme du HTML).
+  _rendreApercu() {
+    const apercu = this.shadowRoot.querySelector('.apercu');
+    if (apercu) {
+      const a = this._apercu;
+      apercu.classList.toggle('erreur', !!(a && a.erreur));
+      apercu.textContent = !a ? 'Chargement…' : (a.erreur || a.texte || '—');
+    }
+    if (!this._infos) return;
+    this.shadowRoot.querySelectorAll('.valeur-ligne').forEach((noeud) => {
+      const ligne = this._infos.lignes[Number(noeud.dataset.index)];
+      noeud.textContent = this._texteValeur(ligne ? this._resultatsLignes.get(ligne) : null);
+    });
+  }
+
+  _texteValeur(res) {
+    if (!res) return 'Valeur actuelle : …';
+    if (res.erreur) return ERREURS_LIGNE[res.erreur] || `Ligne en défaut : ${res.erreur}`;
+    let valeur = 'inconnue';
+    if (res.valeur != null) valeur = typeof res.valeur === 'object' ? JSON.stringify(res.valeur) : String(res.valeur);
+    const phrase = res.phrase == null ? 'ligne omise' : `« ${res.phrase} »`;
+    return `Valeur actuelle : ${valeur} → ${phrase}`;
   }
 
   _date(horodatage) {

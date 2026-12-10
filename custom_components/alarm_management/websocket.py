@@ -9,16 +9,38 @@ sur le panneau d'alarme de l'intégration (un administrateur l'a toujours).
 """
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import TemplateError
+from homeassistant.helpers.template import Template
 
 from .centrale import Centrale
-from .const import CONF_ACTIF, CONF_MODES, DOMAIN
+from .const import (
+    CONF_ACTIF,
+    CONF_INFORMATIONS,
+    CONF_INFORMATIONS_LIGNES,
+    CONF_INFORMATIONS_MODE,
+    CONF_MODES,
+    DOMAIN,
+    MODE_EXPERT,
+    MODE_LIGNES,
+    OPTIONS_PAR_DEFAUT,
+)
 from .droits import peut_commander
+from .informations import (
+    AU_MOINS_UNE_LIGNE,
+    SCHEMA_LIGNES,
+    composer,
+    expliquer_refus,
+    lecteur_hass,
+    rendre_lignes,
+    rendre_modele,
+)
 from .machine import Mode
 from .stockage import Entree
 
@@ -29,6 +51,8 @@ PAS_DE_CENTRALE = "pas_de_centrale"
 CAPTEURS_OUVERTS = "capteurs_ouverts"
 ESSAI_REFUSE = "essai_refuse"
 CAPTEUR_INCONNU = "capteur_inconnu"
+LIGNES_INVALIDES = "lignes_invalides"
+MODELE_INVALIDE = "modele_invalide"
 REFUS = "refus"
 NON_AUTORISE = websocket_api.ERR_UNAUTHORIZED  # « unauthorized », code de HA
 
@@ -44,6 +68,8 @@ MESSAGES = {
     CAPTEUR_INCONNU: "Capteur inconnu.",
     PAS_DE_CENTRALE: "Alarm Management n'est pas chargé.",
     NON_AUTORISE: "Votre compte n'a pas le droit de commander l'alarme.",
+    LIGNES_INVALIDES: "Les lignes d'informations sont invalides.",
+    MODELE_INVALIDE: "Le modèle d'informations est invalide.",
     REFUS: "Commande refusée.",
 }
 
@@ -320,6 +346,149 @@ async def ws_essai_chaine(
         return
     connection.send_result(msg["id"], {"ok": entree.runtime_data.alerteur.essai(None)})
 
+_MODES_INFORMATIONS = vol.In([MODE_LIGNES, MODE_EXPERT])
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/informations"})
+@websocket_api.require_admin
+@callback
+def ws_informations(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Message d'informations enregistré : mode, lignes et modèle (administrateur)."""
+    if (entree := _entree(hass)) is None:
+        _erreur(connection, msg["id"], PAS_DE_CENTRALE)
+        return
+    options = entree.options
+    connection.send_result(
+        msg["id"],
+        {
+            "mode": options.get(CONF_INFORMATIONS_MODE, MODE_LIGNES),
+            "lignes": options.get(
+                CONF_INFORMATIONS_LIGNES, OPTIONS_PAR_DEFAUT[CONF_INFORMATIONS_LIGNES]
+            ),
+            "modele": options.get(CONF_INFORMATIONS, ""),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/apercu_informations",
+        vol.Required("mode"): _MODES_INFORMATIONS,
+        vol.Required("lignes"): list,
+        vol.Required("modele"): str,
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_apercu_informations(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Aperçu d'un brouillon, sans l'enregistrer : tolérant (une ligne en défaut
+    est signalée, elle ne fait pas échouer la commande)."""
+    if msg["mode"] == MODE_EXPERT:
+        try:
+            texte = rendre_modele(hass, msg["modele"])
+        except TemplateError as err:
+            connection.send_result(msg["id"], {"erreur": str(err)})
+        else:
+            connection.send_result(msg["id"], {"texte": texte})
+        return
+    # Rendu tolérant : une ligne aux types inattendus est signalée par
+    # `rendre_lignes` (« ligne_invalide »), les autres sont rendues.
+    lignes = [ligne if isinstance(ligne, dict) else {} for ligne in msg["lignes"]]
+    lire = lecteur_hass(hass)
+    rendu = rendre_lignes(lignes, lire)
+    texte = composer(lignes, lire)
+    connection.send_result(
+        msg["id"],
+        {
+            "texte": texte,
+            "lignes": [
+                {"valeur": r.valeur, "phrase": r.phrase, "erreur": r.erreur}
+                for r in rendu
+            ],
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/enregistrer_informations",
+        vol.Required("mode"): _MODES_INFORMATIONS,
+        vol.Required("lignes"): list,
+        vol.Required("modele"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_enregistrer_informations(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Enregistre le message d'informations dans les options (administrateur) ;
+    l'intégration se recharge à l'écriture.
+
+    Seul le contenu du mode choisi est validé strictement (refus sinon). Celui
+    de l'autre mode, brouillon de l'éditeur, n'est écrit que s'il passe sa propre
+    validation ; sinon la valeur déjà enregistrée reste. La réponse est le
+    triplet ``{mode, lignes, modele}`` réellement enregistré.
+    """
+    if (entree := _entree(hass)) is None:
+        _erreur(connection, msg["id"], PAS_DE_CENTRALE)
+        return
+    mode = msg["mode"]
+    stockees = entree.options.get(
+        CONF_INFORMATIONS_LIGNES, OPTIONS_PAR_DEFAUT[CONF_INFORMATIONS_LIGNES]
+    )
+    stocke = entree.options.get(CONF_INFORMATIONS, "")
+    if mode == MODE_LIGNES:
+        try:
+            lignes = SCHEMA_LIGNES(msg["lignes"])
+        except vol.Invalid as err:
+            connection.send_error(msg["id"], LIGNES_INVALIDES, expliquer_refus(err))
+            return
+        if not lignes:
+            connection.send_error(msg["id"], LIGNES_INVALIDES, AU_MOINS_UNE_LIGNE)
+            return
+        modele = msg["modele"] if _modele_valide(hass, msg["modele"]) else stocke
+    else:
+        modele = msg["modele"]
+        if modele.strip():
+            try:
+                Template(modele, hass).ensure_valid()
+            except TemplateError as err:
+                connection.send_error(msg["id"], MODELE_INVALIDE, str(err))
+                return
+        try:
+            lignes = SCHEMA_LIGNES(msg["lignes"])
+        except vol.Invalid:
+            lignes = stockees
+    lignes = copy.deepcopy(lignes)
+    connection.send_result(
+        msg["id"], {"mode": mode, "lignes": lignes, "modele": modele}
+    )
+    hass.config_entries.async_update_entry(
+        entree,
+        options={
+            **entree.options,
+            CONF_INFORMATIONS_MODE: mode,
+            CONF_INFORMATIONS_LIGNES: lignes,
+            CONF_INFORMATIONS: modele,
+        },
+    )
+
+
+def _modele_valide(hass: HomeAssistant, modele: str) -> bool:
+    """Le modèle Jinja se compile (un modèle vide est valide)."""
+    if not modele.strip():
+        return True
+    try:
+        Template(modele, hass).ensure_valid()
+    except TemplateError:
+        return False
+    return True
+
 
 COMMANDES = (
     ws_etat,
@@ -331,6 +500,9 @@ COMMANDES = (
     ws_essai_sirene,
     ws_acquitter,
     ws_essai_chaine,
+    ws_informations,
+    ws_apercu_informations,
+    ws_enregistrer_informations,
 )
 
 
