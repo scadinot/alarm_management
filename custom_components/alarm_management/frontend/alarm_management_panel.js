@@ -31,6 +31,9 @@ const CODE_MAX = 12;
 const OUBLI_CODE_MS = 30 * 1000;
 // Centrale absente (entrée déchargée) : nouvel essai d'abonnement.
 const RELANCE_MS = 10 * 1000;
+// Centrale absente un instant (rechargement de l'intégration, par exemple après
+// « Enregistrer ») : le contenu garde sa hauteur, la page ne remonte pas en haut.
+const GARDE_HAUTEUR_MS = 15 * 1000;
 // Carte d'informations fermée : le texte lu maintenant est recalculé chaque minute.
 const RAFRAICHIR_INFOS_MS = 60 * 1000;
 // Message d'informations (touche 5) : limites du schéma de l'intégration.
@@ -178,6 +181,7 @@ class AlarmManagementPanel extends HTMLElement {
     this._jetonJournal = 0;
     this._desabonner = null;
     this._relance = null;
+    this._gardeHauteur = null; // fin du maintien de la hauteur du contenu
     // Message d'informations (administrateur) : copie enregistrée, brouillon de la
     // carte ouverte (champs tels que saisis), aperçu et avis propres à la carte.
     this._infosDemandees = false;
@@ -253,6 +257,7 @@ class AlarmManagementPanel extends HTMLElement {
     this._attenteApercu = null;
     clearInterval(this._minuterieInfos);
     this._minuterieInfos = null;
+    this._relacherHauteur();
   }
 
   /* --------------------------------------------------------- données */
@@ -819,6 +824,22 @@ class AlarmManagementPanel extends HTMLElement {
     this._rendreInformations();
   }
 
+  // Sans état, `.contenu` se réduit à une ligne : la page raccourcit et le
+  // navigateur remonte en haut. Sa hauteur est gardée jusqu'au retour de l'état,
+  // ou GARDE_HAUTEUR_MS au plus si la centrale reste absente.
+  _garderHauteur(zone) {
+    if (this._gardeHauteur || !zone.offsetHeight) return;
+    zone.style.minHeight = `${zone.offsetHeight}px`;
+    this._gardeHauteur = setTimeout(() => this._relacherHauteur(), GARDE_HAUTEUR_MS);
+  }
+
+  _relacherHauteur() {
+    clearTimeout(this._gardeHauteur);
+    this._gardeHauteur = null;
+    const zone = this.shadowRoot.querySelector('.contenu');
+    if (zone) zone.style.minHeight = '';
+  }
+
   _rendre() {
     if (!this.shadowRoot.querySelector('.contenu')) this._squelette();
     const actif = this.shadowRoot.activeElement;
@@ -858,6 +879,8 @@ class AlarmManagementPanel extends HTMLElement {
         </section>`;
     }
     const zone = this.shadowRoot.querySelector('.contenu');
+    if (this._etat) this._relacherHauteur();
+    else this._garderHauteur(zone);
     zone.setAttribute('aria-busy', String(this._occupe));
     zone.innerHTML = contenu;
     this._rendreJournal();
