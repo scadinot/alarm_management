@@ -255,3 +255,21 @@ def test_panneau_informations_enregistrement_bloque_pendant_une_alerte():
     assert "this._rendreBlocage()" in sur_etat
     assert "_rendreInformations(" not in sur_etat
     assert "this._rendreBlocage()" in _methode(js, "_rendreInformations")
+
+
+def test_panneau_garde_sa_hauteur_pendant_un_rechargement():
+    """Rechargement de l'intégration (après « Enregistrer ») : le contenu garde sa
+    hauteur tant que l'état manque, pour que la page ne remonte pas en haut."""
+    js = JS.read_text(encoding="utf-8")
+    assert "const GARDE_HAUTEUR_MS = 15 * 1000;" in js
+    garder = _methode(js, "_garderHauteur")
+    assert "zone.offsetHeight" in garder and "zone.style.minHeight" in garder
+    assert "setTimeout(() => this._relacherHauteur(), GARDE_HAUTEUR_MS)" in garder
+    relacher = _methode(js, "_relacherHauteur")
+    assert "clearTimeout(this._gardeHauteur)" in relacher
+    assert "zone.style.minHeight = ''" in relacher
+    rendre = _methode(js, "_rendre")
+    # Mesure avant de remplacer le contenu, sinon la hauteur est déjà perdue.
+    assert rendre.index("this._garderHauteur(zone)") < rendre.index("zone.innerHTML = contenu")
+    assert "if (this._etat) this._relacherHauteur();" in rendre
+    assert "this._relacherHauteur()" in _methode(js, "disconnectedCallback")

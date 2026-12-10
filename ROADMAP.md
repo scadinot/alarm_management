@@ -11,13 +11,14 @@ Ce document recense les lots à venir. Le contenu détaillé de chacun est dans 
 | 0.2.0 | 2 — Alertes | catégories, cascade, appels, acquittement, notifications, surveillance de la chaîne, secours, webhook ha-sip-ng et menu entrant en lecture seule | **livré** |
 | 0.2.1 | 2 — Alertes | réglages de l'alarme en menu de pages | **livré** |
 | 0.2.2 | 2 — Alertes | éditeur du message d'informations du menu entrant (carte du panneau, mode lignes et mode expert) | **livré** |
-| 0.2.3 | 2 — Alertes | SMS OVH : envoi, acquittement par réponse `OK <code>`, crédit restant, alerte de crédit bas | à venir |
+| 0.2.3 | 2 — Alertes | panneau : la page reste en place après l'enregistrement du message d'informations | **livré** |
+| 0.2.4 | 2 — Alertes | SMS OVH : envoi, acquittement par réponse `OK <code>`, crédit restant, alerte de crédit bas | à venir |
 | 0.3.0 | 3 — Téléphone entrant | menu vocal complet, marche, arrêt et acquittement par téléphone, commandes par SMS | à venir |
 | 0.4.0 | 4 — Compléments | caméras, éclairage, volets, annonces, carillon, `shutters_management`, essai mensuel | à venir |
 
 ## Statut actuel
 
-La version courante est **0.2.2**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
+La version courante est **0.2.3**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
 
 ## Avant la sortie du rodage (0.1.x)
 
@@ -35,7 +36,7 @@ Points relevés à la relecture de la 0.1.0, à faire avant de couper le mode ro
 - **Numéros `+33 (0)6…`** : la normalisation garde le `0` et produit un numéro faux ; le retirer ou refuser la saisie.
 - **`dernier_refus`** : la raison d'un refus est lue dans un attribut partagé de la centrale ; la renvoyer par la commande elle-même (les commandes du lot 2 et 3 seront concurrentes).
 
-## Lot 2 — Alertes (0.2.0, 0.2.1 et 0.2.2 livrées, 0.2.3 à venir)
+## Lot 2 — Alertes (0.2.0 à 0.2.3 livrées, 0.2.4 à venir)
 
 **0.2.0 (2026-12-09)** : catégories d'alerte, cascade par rang (notification critique, puis appel), alerte de contrainte silencieuse, appels vocaux par ha-sip-ng, acquittement (touche 1, bouton, arrêt, action `acknowledge`), service de secours, webhook ha-sip-ng repris avec menu entrant en lecture seule (1 état, 5 informations, 0 raccrocher), surveillance de la chaîne, entités et panneau. Détail dans le [CHANGELOG](CHANGELOG.md).
 
@@ -43,7 +44,9 @@ Points relevés à la relecture de la 0.1.0, à faire avant de couper le mode ro
 
 **0.2.2 (2026-12-09)** : **éditeur du message d'informations** : carte « Informations (touche 5) » dans le panneau (lignes avec entité, attribut, décimales, phrase et cas, aperçu en direct) et mode expert pour le modèle Jinja.
 
-**0.2.3 (à venir)** : **SMS OVH**, quand le pack sera commandé et les clés créées.
+**0.2.3 (2026-12-10)** : après **Enregistrer** dans la carte « Informations (touche 5) », la page du panneau ne remonte plus en haut.
+
+**0.2.4 (à venir)** : **SMS OVH**, quand le pack sera commandé et les clés créées.
 
 - Envoi des SMS par la cascade (canal SMS d'une personne, catégories « notification + SMS ») et acquittement par réponse `OK <code>`.
 - **Crédit SMS restant** (entité) et alerte de crédit bas ; surveillance des réponses SMS dans la chaîne d'alerte.

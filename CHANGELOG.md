@@ -6,6 +6,18 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.3] — 2026-12-10
+
+Correctif du panneau. Les SMS OVH passent en 0.2.4.
+
+### Corrigé
+
+- Après **Enregistrer** dans la carte « Informations (touche 5) », la page du panneau ne remonte plus en haut. Le rechargement de l'intégration réduisait un instant le contenu à une ligne ; il garde maintenant sa hauteur jusqu'au retour de l'état (15 s au plus si la centrale reste absente).
+
+### Modifié
+
+- Les SMS OVH passent de la 0.2.3 à la 0.2.4.
+
 ## [0.2.2] — 2026-12-09
 
 Le message d'informations de la touche 5 s'écrit dans le panneau. Les SMS OVH passent en 0.2.3.
