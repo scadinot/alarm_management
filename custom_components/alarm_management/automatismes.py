@@ -8,8 +8,12 @@
   personne liée est présente, marche Nuit ou simple proposition
   (bouton ``ALARM_MANAGEMENT_ARM_NIGHT``).
 
-Une personne est partie si son état n'est pas ``home`` (``not_home`` ou une
-zone) ; ``unknown`` et ``unavailable`` sont neutres (ni partie, ni revenue). Une action de
+Une personne est à la maison si son état est ``home`` ou le nom d'une zone du
+domicile : une zone dont le centre est dans le cercle de ``zone.home`` (par
+exemple une zone « Domicile » tracée sur la maison, plus petite, que Home
+Assistant préfère à ``home``). Elle est partie si son état est ``not_home`` ou
+une autre zone ; ``unknown`` et ``unavailable`` sont neutres (ni partie, ni
+revenue). Une action de
 notification n'est acceptée que tant que sa proposition est en cours ; une
 mise en marche refusée n'est ni forcée ni retentée, mais notifiée aux mêmes
 cibles que les propositions (tag ``alarm_management_refus``).
@@ -32,6 +36,7 @@ from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_change,
 )
+from homeassistant.util.location import distance
 
 from .codes import Personne
 from .const import (
@@ -78,12 +83,18 @@ def _heure(texte: Any) -> time | None:
         return None
 
 
-def _parti(etat: str | None) -> bool:
-    """Absente de la maison : ``not_home`` ou une zone autre que ``home``.
+ZONE_MAISON = "zone.home"
+
+
+def _parti(etat: str | None, domicile: set[str]) -> bool:
+    """Absente de la maison : ``not_home`` ou une zone hors du domicile.
 
     ``unknown`` et ``unavailable`` restent neutres : ni partie, ni revenue.
     """
-    return etat is not None and etat not in (STATE_HOME, STATE_UNKNOWN, STATE_UNAVAILABLE)
+    return etat is not None and etat not in domicile and etat not in (
+        STATE_UNKNOWN,
+        STATE_UNAVAILABLE,
+    )
 
 
 class Automatismes:
@@ -145,27 +156,52 @@ class Automatismes:
         state = self._hass.states.get(entite)
         return None if state is None else state.state
 
-    def _tous_partis(self) -> bool:
-        return all(_parti(self._etat(e)) for e in self._entites)
+    def _domicile(self) -> set[str]:
+        """États qui valent « à la maison » : ``home`` et le nom de chaque zone
+        dont le centre est dans le cercle de ``zone.home``. Relu à chaque fois :
+        les zones se modifient sans recharger l'intégration."""
+        noms = {STATE_HOME}
+        maison = self._hass.states.get(ZONE_MAISON)
+        if maison is None:
+            return noms
+        lat, lon = maison.attributes.get("latitude"), maison.attributes.get("longitude")
+        rayon = maison.attributes.get("radius")
+        if lat is None or lon is None or rayon is None:
+            return noms
+        for zone in self._hass.states.async_all("zone"):
+            if zone.entity_id == ZONE_MAISON:
+                continue
+            zlat, zlon = zone.attributes.get("latitude"), zone.attributes.get("longitude")
+            if zlat is None or zlon is None:
+                continue
+            ecart = distance(lat, lon, zlat, zlon)
+            if ecart is not None and ecart <= rayon:
+                noms.add(zone.name)  # l'état d'une personne dans une zone : son nom
+        return noms
+
+    def _tous_partis(self, domicile: set[str]) -> bool:
+        return all(_parti(self._etat(e), domicile) for e in self._entites)
 
     def _quelqu_un_chez_soi(self) -> bool:
-        return any(self._etat(e) == STATE_HOME for e in self._entites)
+        domicile = self._domicile()
+        return any(self._etat(e) in domicile for e in self._entites)
 
     @callback
     def _changement_personne(self, event: Event[EventStateChangedData]) -> None:
         nouveau = event.data["new_state"]
         if nouveau is None:
             return
-        if nouveau.state == STATE_HOME:
-            self._annuler_depart()  # une personne est revenue
+        domicile = self._domicile()
+        if nouveau.state in domicile:
+            self._annuler_depart()  # une personne est revenue (ou passe d'une zone du domicile à l'autre)
             return
         ancien = event.data["old_state"]
         if (
-            _parti(nouveau.state)
+            _parti(nouveau.state, domicile)
             and ancien is not None
-            and ancien.state == STATE_HOME  # vrai départ : démarrage et états neutres exclus
+            and ancien.state in domicile  # vrai départ : démarrage et états neutres exclus
             and not self._depart_en_cours
-            and self._tous_partis()
+            and self._tous_partis(domicile)
             and self._centrale.machine.etat is Etat.ARRETEE
         ):
             self._depart_de_tous()
