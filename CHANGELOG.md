@@ -6,6 +6,19 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.4] — 2026-12-16
+
+Correctif des automatismes de présence. Les SMS OVH passent en 0.2.5.
+
+### Corrigé
+
+- **« Tout le monde est parti » au retour à la maison** : une personne dans une zone tracée sur la maison (par exemple « Domicile », plus petite que la zone Maison) était comptée comme partie. En rentrant, l'état passe à `home` puis au nom de cette zone : ce passage était pris pour un départ, et la proposition de marche partait alors que tout le monde était là. Une zone dont le centre est dans le cercle de `zone.home` compte désormais comme la maison.
+- Du même coup, la proposition au **vrai départ** (depuis cette zone) part de nouveau, un retour dans cette zone l'annule, et l'**heure de nuit** voit une personne présente dans cette zone.
+
+### Modifié
+
+- Les SMS OVH passent de la 0.2.4 à la 0.2.5.
+
 ## [0.2.3] — 2026-12-10
 
 Correctif du panneau. Les SMS OVH passent en 0.2.4.

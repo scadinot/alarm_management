@@ -6,7 +6,7 @@
 
 Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la **centrale d'alarme** de la maison : modes **Absent**, **Nuit** et **Vacances**, délais de sortie et d'entrée, capteurs typés (ouvertures, mouvement, sabotage, fumée, fuite), codes par personne avec code sous contrainte, clavier et télécommandes Zigbee, sirène, journal et panneau latéral. L'état de l'alarme survit aux redémarrages.
 
-> **Version 0.2.3 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.4**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
+> **Version 0.2.4 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.5**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
 
 ## Table des matières
 
@@ -141,7 +141,7 @@ Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 
 | Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
 | Numéro de téléphone | Enregistré au format `0033…` : numéro appelé par les alertes vocales, et numéro reconnu à l'appel entrant. |
 | Rang dans la cascade d'appels | **0 = hors cascade** (défaut : une personne n'entre dans la cascade que si on l'y met) ; 1 est prévenu en premier. Plusieurs personnes au même rang sont prévenues ensemble. |
-| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.4. |
+| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.5. |
 
 Deux personnes ne peuvent pas avoir le même code, ni un code égal au code maître d'un clavier.
 
@@ -198,7 +198,7 @@ Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reç
 
 ## Alertes
 
-Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.4** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
+Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.5** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
 
 ### Catégories
 
@@ -261,7 +261,7 @@ Si le code sous contrainte est saisi alors qu'une alerte est déjà ouverte (un 
 
 ### Service de secours
 
-Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.4.
+Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.5.
 
 ### Surveillance de la chaîne
 
@@ -428,7 +428,9 @@ En coulisses, ce code ouvre une **alerte de contrainte silencieuse** vers les au
 
 Ces automatismes ne tournent que si au moins une personne a une **entité `person.*` liée**.
 
-- **Départ de tous** : quand la dernière personne liée passe de `home` à `not_home` (ou une zone) et que la centrale est arrêtée, une notification « Tout le monde est parti. Mettre l'alarme en marche ? » avec un bouton part vers le service de notification de chaque personne (option « Proposer la marche au départ de tous »). Les états `unknown` et `unavailable` sont neutres. Le retour de n'importe qui annule la proposition. En option, la marche Absent se fait d'elle-même après N minutes si personne n'est revenu.
+**À la maison** veut dire : état `home`, ou le nom d'une **zone du domicile**, c'est-à-dire une zone dont le centre est dans le cercle de la zone Maison (`zone.home`). Une zone « Domicile » plus petite tracée sur la maison compte donc comme la maison : Home Assistant affiche alors son nom à la place de `home`. Une zone plus lointaine (« Travail ») compte comme une absence.
+
+- **Départ de tous** : quand la dernière personne liée quitte la maison (vers `not_home` ou une zone hors du domicile) et que la centrale est arrêtée, une notification « Tout le monde est parti. Mettre l'alarme en marche ? » avec un bouton part vers le service de notification de chaque personne (option « Proposer la marche au départ de tous »). Les états `unknown` et `unavailable` sont neutres. Le retour de n'importe qui annule la proposition. En option, la marche Absent se fait d'elle-même après N minutes si personne n'est revenu.
 - **Heure de nuit** : à l'heure choisie, si la centrale est arrêtée et qu'une personne liée est à la maison, la marche Nuit est soit **proposée** par notification, soit **faite** directement (option « À l'heure de nuit »).
 - Une marche automatique ou demandée par le bouton d'une notification et **refusée** (capteur ouvert) n'est ni forcée ni retentée : une notification « Mise en marche Absent impossible : <capteurs ouverts> » part vers les mêmes téléphones. Une action de notification tardive est ignorée.
 - **Jamais d'arrêt automatique** : aucune présence, aucun téléphone n'arrête l'alarme.
@@ -544,7 +546,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Limites connues
 
-- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.4 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
+- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.5 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
 - **Un seul appel à la fois** (ligne OVH Découverte) : un appel entrant pendant un appel d'alerte trouve la ligne occupée, et les appels d'alerte attendent la fin d'un appel entrant.
 - Le menu entrant est en **lecture seule** : pas de marche, d'arrêt ni d'acquittement par téléphone avant le lot 3.
 - Les **notifications critiques** ne sonnent en mode silencieux que si l'iPhone l'autorise pour l'application Companion.
@@ -579,7 +581,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Feuille de route
 
-Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.4), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
+Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.5), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
 
 ## Changelog
 

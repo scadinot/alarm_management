@@ -512,3 +512,83 @@ async def test_dechargement_retire_les_propositions(hass: HomeAssistant) -> None
     for envois in (a, b):
         assert len(retraits(envois)) == 1
         assert retraits(envois)[0].data["data"]["tag"] == propositions(envois)[0].data["data"]["tag"]
+
+
+# --- Zones du domicile : une zone tracée sur la maison vaut « home » -----------------
+
+
+def zones_de_la_maison(hass: HomeAssistant) -> None:
+    """``zone.home`` (100 m), une zone « Domicile » plus petite au même endroit,
+    une zone « Travail » à 5 km."""
+    hass.states.async_set(
+        "zone.home", "0", {"latitude": 48.0, "longitude": 2.0, "radius": 100, "friendly_name": "Maison"}
+    )
+    hass.states.async_set(
+        "zone.domicile", "0", {"latitude": 48.0002, "longitude": 2.0, "radius": 69, "friendly_name": "Domicile"}
+    )
+    hass.states.async_set(
+        "zone.travail", "0", {"latitude": 48.045, "longitude": 2.0, "radius": 200, "friendly_name": "Travail"}
+    )
+
+
+async def test_retour_par_home_puis_domicile_ne_propose_pas(hass: HomeAssistant) -> None:
+    """Le cas réel : en rentrant, l'état passe à ``home`` puis, 4 s plus tard, à la
+    zone « Domicile » ; l'autre personne est déjà en « Domicile »."""
+    zones_de_la_maison(hass)
+    _, a, b = await deux_personnes(hass, "not_home", "Domicile")
+    await etat(hass, "person.a", "home")
+    await etat(hass, "person.a", "Domicile")
+    assert not a and not b
+
+
+async def test_depart_depuis_la_zone_domicile_propose(hass: HomeAssistant) -> None:
+    zones_de_la_maison(hass)
+    _, a, b = await deux_personnes(hass, "Domicile", "Domicile")
+    await etat(hass, "person.a", "not_home")
+    assert not a
+    await etat(hass, "person.b", "Travail")
+    assert len(propositions(a)) == 1 and len(propositions(b)) == 1
+
+
+async def test_retour_dans_la_zone_domicile_annule(hass: HomeAssistant) -> None:
+    zones_de_la_maison(hass)
+    entree, a, b = await deux_personnes(hass, "Domicile", "Domicile")
+    await etat(hass, "person.a", "not_home")
+    await etat(hass, "person.b", "not_home")
+    assert len(propositions(a)) == 1
+    await etat(hass, "person.a", "Domicile")
+    assert len(retraits(a)) == 1 and len(retraits(b)) == 1
+    await action(hass, ABSENT)
+    assert centrale(entree).machine.etat is Etat.ARRETEE
+
+
+async def test_zone_lointaine_reste_une_absence(hass: HomeAssistant) -> None:
+    zones_de_la_maison(hass)
+    _, a, _b = await deux_personnes(hass)
+    await etat(hass, "person.a", "Travail")
+    await etat(hass, "person.b", "not_home")
+    assert len(propositions(a)) == 1
+
+
+async def test_heure_nuit_personne_dans_la_zone_domicile(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    zones_de_la_maison(hass)
+    entree, _a, _b = await installer_la_nuit(
+        hass, freezer, etat_a="Domicile", etat_b="not_home", action_nuit="armer"
+    )
+    await avancer(hass, freezer, 61)
+    assert centrale(entree).machine.mode is Mode.NUIT
+
+
+async def test_marche_auto_annulee_par_la_zone_domicile(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Personne revenue dans « Domicile » avant l'échéance : pas de marche."""
+    zones_de_la_maison(hass)
+    entree, _a, _b = await deux_personnes(hass, "Domicile", "Domicile", marche_auto_minutes=1)
+    await etat(hass, "person.a", "not_home")
+    await etat(hass, "person.b", "not_home")
+    await etat(hass, "person.b", "Domicile")
+    await avancer(hass, freezer, 120)
+    assert centrale(entree).machine.etat is Etat.ARRETEE
