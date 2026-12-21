@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
@@ -104,6 +105,7 @@ def telecommande(
     ieee: str | None = None,
     arret_autorise: bool = False,
     ancienne_centrale: bool = False,
+    code_maitre_zha: str = "",
     **actions: str,
 ) -> dict:
     return {
@@ -120,6 +122,7 @@ def telecommande(
             },
             "arret_autorise": arret_autorise,
             "ancienne_centrale": ancienne_centrale,
+            "code_maitre_zha": code_maitre_zha,
         },
         "subentry_id": ident,
         "subentry_type": "telecommande",
@@ -152,7 +155,8 @@ async def avancer(hass: HomeAssistant, freezer: FrozenDateTimeFactory, secondes:
 
 
 async def zha(hass: HomeAssistant, ieee: str, command: str, args=None) -> None:
-    """``zha_event`` tel que ZHA le publie (``device_ieee`` = ``str(EUI64)``)."""
+    """``zha_event`` tel que ZHA 2.5 le publie : un détail nommé est dans ``params``,
+    ``args`` est alors vide (``device_ieee`` = ``str(EUI64)``)."""
     hass.bus.async_fire(
         "zha_event",
         {
@@ -162,7 +166,8 @@ async def zha(hass: HomeAssistant, ieee: str, command: str, args=None) -> None:
             "endpoint_id": 1,
             "cluster_id": 0x0501,
             "command": command,
-            "args": {} if args is None else args,
+            "args": args if isinstance(args, list) else [],
+            "params": args if isinstance(args, dict) else {},
         },
     )
     await hass.async_block_till_done()
@@ -968,6 +973,268 @@ async def test_telecommande_zha_panique(hass, freezer):
     await zha(hass, IEEE_TELECOMMANDE, "long_press", [1, 2])
     assert centrale.machine.etat is Etat.DECLENCHEE
     assert centrale.machine.par == "Bouton chambre"
+
+
+# --- Télécommande d'alarme Zigbee (IAS ACE : ADEO ZB-Keyfob-D0000) ---------------
+
+
+def porte_cles_alarme(**options) -> dict:
+    """Aucun bouton associé : ceux d'une télécommande d'alarme sont reconnus d'office."""
+    return telecommande("adeo", "Porte-clés Zigbee", ieee=IEEE_TELECOMMANDE, **options)
+
+
+@pytest.mark.parametrize(
+    ("description", "mode"),
+    [
+        ("Arm_All_Zones", Mode.ABSENT),
+        ("Arm_Day_Home_Only", Mode.NUIT),
+        ("Arm_Night_Sleep_Only", Mode.NUIT),
+    ],
+)
+async def test_telecommande_alarme_marche_et_arret(hass, freezer, description, mode):
+    entree = await installer(hass, porte_cles_alarme(arret_autorise=True))
+    machine = entree.runtime_data.machine
+    await touche(hass, description, "", ieee=IEEE_TELECOMMANDE)
+    assert machine.mode is mode and machine.etat is not Etat.ARRETEE
+    assert machine.par == "Porte-clés Zigbee"
+    await touche(hass, "Disarm", "", ieee=IEEE_TELECOMMANDE)
+    assert machine.etat is Etat.ARRETEE and machine.par == "Porte-clés Zigbee"
+
+
+async def test_telecommande_alarme_arret_interdit_par_defaut(hass, freezer):
+    entree = await installer(hass, porte_cles_alarme())
+    await touche(hass, "Arm_Day_Home_Only", "", ieee=IEEE_TELECOMMANDE)
+    await touche(hass, "Disarm", "", ieee=IEEE_TELECOMMANDE)
+    assert entree.runtime_data.machine.etat is Etat.NUIT
+    assert any("n'a pas l'arrêt" in m for m in messages(entree))
+
+
+@pytest.mark.parametrize("commande", ["panic", "emergency", "fire"])
+async def test_telecommande_alarme_sos(hass, freezer, commande):
+    entree = await installer(hass, porte_cles_alarme())
+    await zha(hass, IEEE_TELECOMMANDE, commande)
+    assert entree.runtime_data.machine.etat is Etat.DECLENCHEE
+
+
+async def test_telecommande_alarme_appui_double(hass, freezer):
+    """Deux trames identiques à 0,2 s (relevé réel) : une marche, aucun refus alerté."""
+    entree = await installer(hass, porte_cles_alarme(arret_autorise=True))
+    centrale = entree.runtime_data
+    await touche(hass, "Arm_All_Zones", "", ieee=IEEE_TELECOMMANDE)
+    echeance = centrale.machine.echeance
+    freezer.tick(0.2)
+    await touche(hass, "Arm_All_Zones", "", ieee=IEEE_TELECOMMANDE)
+    assert centrale.machine.etat is Etat.MISE_EN_MARCHE
+    assert centrale.machine.echeance == echeance
+    assert not any("impossible" in m.lower() for m in messages(entree))
+
+
+@pytest.mark.parametrize("code", ["4826", None])
+async def test_telecommande_alarme_panneau_zha_ignore(hass, freezer, caplog, code):
+    """Commande donnée au panneau ZHA de l'appareil : jamais un arrêt sans code."""
+    caplog.set_level("DEBUG")
+    entree = await installer(hass, porte_cles_alarme(arret_autorise=True))
+    await touche(hass, "Arm_Day_Home_Only", "", ieee=IEEE_TELECOMMANDE)
+    await zha(
+        hass,
+        IEEE_TELECOMMANDE,
+        "arm",
+        {"arm_mode": 0, "arm_mode_description": "Disarm", "code": code, "zone_id": 0},
+    )
+    assert entree.runtime_data.machine.etat is Etat.NUIT
+    assert not any("4826" in m for m in messages(entree))
+    assert not any(
+        "4826" in r.getMessage() for r in caplog.records if "alarm_management" in r.name
+    )
+
+
+async def test_telecommande_alarme_trames_inconnues_ignorees(hass, freezer):
+    entree = await installer(hass, porte_cles_alarme(arret_autorise=True))
+    await touche(hass, "Autre", "", ieee=IEEE_TELECOMMANDE)
+    await zha(hass, IEEE_TELECOMMANDE, "arm", [3, "", 0])
+    await zha(hass, IEEE_TELECOMMANDE, "armed_triggered", {})
+    assert entree.runtime_data.machine.etat is Etat.ARRETEE
+
+
+async def test_telecommande_alarme_boutons_choisis(hass, freezer):
+    """Un bouton associé suffit : les autres ne sont plus reconnus d'office."""
+    entree = await installer(hass, porte_cles_alarme(armed_away="arm:Arm_Day_Home_Only"))
+    machine = entree.runtime_data.machine
+    await touche(hass, "Arm_All_Zones", "", ieee=IEEE_TELECOMMANDE)
+    await zha(hass, IEEE_TELECOMMANDE, "panic")
+    assert machine.etat is Etat.ARRETEE
+    await touche(hass, "Arm_Day_Home_Only", "", ieee=IEEE_TELECOMMANDE)
+    assert machine.etat is Etat.MISE_EN_MARCHE and machine.mode is Mode.ABSENT
+
+
+async def test_trame_ancien_zha(hass, freezer):
+    """ZHA d'avant ``params`` : le détail nommé était dans ``args``."""
+    entree = await installer(hass, porte_cles_alarme())
+    hass.bus.async_fire(
+        "zha_event",
+        {
+            "device_ieee": IEEE_TELECOMMANDE,
+            "command": "arm",
+            "args": {"arm_mode": 3, "arm_mode_description": "Arm_All_Zones", "code": ""},
+        },
+    )
+    await hass.async_block_till_done()
+    assert entree.runtime_data.machine.mode is Mode.ABSENT
+
+
+class PanneauZha:
+    """Panneau ZHA d'une télécommande, avec les règles de ZHA 2.5.2 : un arrêt sans
+    code maître est compté s'il est en marche, et le 3e le met en « déclenchée »."""
+
+    def __init__(self, hass, etat: str = "disarmed") -> None:
+        self.hass, self.essais, self.appels = hass, 0, []
+        entree_zha = MockConfigEntry(domain="zha")
+        entree_zha.add_to_hass(hass)
+        appareil = dr.async_get(hass).async_get_or_create(
+            config_entry_id=entree_zha.entry_id,
+            connections={(dr.CONNECTION_ZIGBEE, IEEE_TELECOMMANDE)},
+        )
+        self.entite = er.async_get(hass).async_get_or_create(
+            "alarm_control_panel",
+            "zha",
+            f"{IEEE_TELECOMMANDE}-1-1281",
+            device_id=appareil.id,
+            config_entry=entree_zha,
+        ).entity_id
+        self.etat(etat)
+        hass.services.async_register("alarm_control_panel", "alarm_disarm", self._service)
+
+    def etat(self, etat: str) -> None:
+        self.hass.states.async_set(self.entite, etat)
+
+    async def _service(self, appel) -> None:
+        self.appels.append(dict(appel.data))
+        self.trame("Disarm", appel.data.get("code"))
+
+    def trame(self, description: str, code: str | None = "") -> None:
+        self._evenement(
+            "arm", {"arm_mode_description": description, "code": code, "zone_id": 0}
+        )
+        if description != "Disarm":
+            self.etat("armed_away" if description == "Arm_All_Zones" else "armed_home")
+            return
+        if code == MAITRE or self.hass.states.get(self.entite).state == "disarmed":
+            self.essais = 0
+            self.etat("disarmed")
+            return
+        self.essais += 1
+        if self.essais >= 3:
+            self._evenement(f"{IEEE_TELECOMMANDE}:1:0x0501_zha_armed_triggered", {})
+            self.etat("triggered")
+
+    def sos(self) -> None:
+        self.etat("triggered")  # aucun événement
+
+    def _evenement(self, commande: str, params: dict) -> None:
+        self.hass.bus.async_fire(
+            "zha_event",
+            {
+                "device_ieee": IEEE_TELECOMMANDE,
+                "command": commande,
+                "args": [],
+                "params": params,
+            },
+        )
+
+
+def paniques(entree, monkeypatch) -> list[str]:
+    appels: list[str] = []
+
+    async def panique(*, par):
+        appels.append(par)
+
+    monkeypatch.setattr(entree.runtime_data, "async_panique", panique)
+    return appels
+
+
+async def test_sos_vu_par_le_panneau_zha(hass, freezer, monkeypatch, caplog):
+    """Chaque SOS compte : le panneau ZHA est remis à « désarmée » après chacun."""
+    panneau = PanneauZha(hass)
+    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
+    appels = paniques(entree, monkeypatch)
+    for _ in range(2):
+        panneau.sos()
+        await hass.async_block_till_done()
+        assert hass.states.get(panneau.entite).state == "disarmed"
+        freezer.tick(10)
+    assert appels == ["Porte-clés Zigbee"] * 2
+    assert panneau.appels == [{"entity_id": [panneau.entite], "code": MAITRE}] * 2 or (
+        panneau.appels == [{"entity_id": panneau.entite, "code": MAITRE}] * 2
+    )
+    assert not any(MAITRE in m for m in messages(entree))
+
+
+async def test_sos_apres_des_arrets_sans_code(hass, freezer, monkeypatch):
+    """Marches et arrêts répétés : ni faux SOS, ni panneau ZHA bloqué."""
+    panneau = PanneauZha(hass)
+    entree = await installer(
+        hass, porte_cles_alarme(code_maitre_zha=MAITRE, arret_autorise=True)
+    )
+    appels = paniques(entree, monkeypatch)
+    machine = entree.runtime_data.machine
+    for _ in range(4):
+        panneau.trame("Arm_Day_Home_Only")
+        await hass.async_block_till_done()
+        assert machine.etat is Etat.NUIT
+        panneau.trame("Disarm")
+        await hass.async_block_till_done()
+        assert machine.etat is Etat.ARRETEE
+    assert appels == []
+    panneau.sos()
+    await hass.async_block_till_done()
+    assert appels == ["Porte-clés Zigbee"]
+
+
+async def test_sos_sans_code_maitre(hass, freezer, monkeypatch):
+    """Sans code maître : le 3e arrêt déclenche ZHA (pas un SOS), et c'est signalé."""
+    panneau = PanneauZha(hass)
+    entree = await installer(hass, porte_cles_alarme(arret_autorise=True))
+    appels = paniques(entree, monkeypatch)
+    panneau.trame("Arm_All_Zones")
+    for _ in range(3):
+        panneau.trame("Disarm")
+        await hass.async_block_till_done()
+    assert hass.states.get(panneau.entite).state == "triggered"
+    assert appels == [] and panneau.appels == []
+    assert any("prochain SOS non reçu" in m for m in messages(entree))
+
+
+@pytest.mark.parametrize("avant", ["triggered", "unavailable", "unknown"])
+async def test_panneau_retrouve_declenche_pas_un_sos(hass, freezer, avant):
+    """Déjà déclenché au démarrage, ou à son retour : remis en état, sans panique."""
+    panneau = PanneauZha(hass, avant)
+    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
+    if avant != "triggered":
+        panneau.etat("triggered")
+        await hass.async_block_till_done()
+    assert entree.runtime_data.machine.etat is Etat.ARRETEE
+    assert hass.states.get(panneau.entite).state == "disarmed"
+
+
+async def test_sos_code_maitre_faux_signale(hass, freezer):
+    panneau = PanneauZha(hass)
+    entree = await installer(hass, porte_cles_alarme(code_maitre_zha="9999"))
+    panneau.sos()
+    await hass.async_block_till_done()
+    assert entree.runtime_data.machine.etat is Etat.DECLENCHEE
+    assert len(panneau.appels) == 1  # pas de boucle
+    assert any("vérifier le code maître ZHA" in m for m in messages(entree))
+
+
+async def test_sos_evenement_et_panneau_une_seule_panique(hass, freezer, monkeypatch):
+    """Ancien ZHA : l'événement ``panic`` puis le panneau, pour un seul appui."""
+    panneau = PanneauZha(hass)
+    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
+    appels = paniques(entree, monkeypatch)
+    await zha(hass, IEEE_TELECOMMANDE, "panic")
+    panneau.sos()
+    await hass.async_block_till_done()
+    assert appels == ["Porte-clés Zigbee"]
 
 
 # --- Ancienne centrale ----------------------------------------------------------

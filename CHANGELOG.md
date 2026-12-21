@@ -6,6 +6,26 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.5] — 2026-12-21
+
+Télécommandes d'alarme Zigbee. Les SMS OVH passent en 0.2.6.
+
+### Ajouté
+
+- **Télécommande d'alarme Zigbee** (ADEO ZB-Keyfob-D0000 et autres télécommandes « IAS ACE » suivies par ZHA) : tous ses boutons envoient la même commande `arm`, seul le mode change, et la centrale ne pouvait pas les distinguer. Avec la source **Commande ZHA** et les quatre boutons laissés vides, ils sont reconnus d'office : tout armer → Absent, jour ou nuit → Nuit, désarmer → Arrêt (seulement avec « Arrêt autorisé »), SOS → Panique.
+- **SOS d'une télécommande d'alarme** : ZHA ne publie aucun événement pour ce bouton, il met seulement son propre panneau en « déclenchée ». La centrale suit ce panneau, écarte les déclenchements dus à des arrêts sans le code maître de ZHA, et le remet à « désarmée ». Nouveau champ **Code maître ZHA** de la télécommande : sans lui, le panneau ZHA reste déclenché et cache les SOS suivants (le journal le signale).
+- Ces boutons peuvent aussi être associés à la main : `arm:Arm_All_Zones`, `arm:Arm_Day_Home_Only`, `arm:Arm_Night_Sleep_Only`, `arm:Disarm`, `panic`.
+
+### Corrigé
+
+- **Clavier et télécommandes avec ZHA 2.x** : le mode et le code d'une trame sont dans `params`, et non plus dans `args`, que la centrale lisait seul. Un clavier n'aurait pu ni armer ni désarmer. Les deux formats sont lus.
+
+### Modifié
+
+- Pour une télécommande ZHA, `arm` seul ne correspond plus à une trame qui porte un mode : il aurait mis en marche avec le bouton d'arrêt.
+- Une trame `arm` portant un code est ignorée pour une télécommande : elle vient du panneau ZHA de l'appareil, commandé depuis Home Assistant, et ne doit pas arrêter l'alarme sans code.
+- Les SMS OVH passent de la 0.2.5 à la 0.2.6.
+
 ## [0.2.4] — 2026-12-16
 
 Correctif des automatismes de présence. Les SMS OVH passent en 0.2.5.

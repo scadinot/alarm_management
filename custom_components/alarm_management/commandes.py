@@ -20,7 +20,17 @@
   écho est suivie d'un renvoi de l'état courant, refus compris.
 - **Télécommande** : bouton d'une entité ``event`` (nouvel horodatage) ou
   commande ``zha_event`` d'un appareil. Marche sans code ; arrêt seulement avec
-  « arrêt autorisé » ; panique toujours.
+  « arrêt autorisé » ; panique toujours. Une télécommande d'alarme (IAS ACE)
+  envoie la même commande ``arm`` pour tous ses boutons : le bouton est alors
+  ``arm:<mode>`` (``arm:Disarm``). Si aucun bouton n'est associé, ceux d'une
+  télécommande d'alarme sont reconnus d'office. ZHA republie aussi en ``arm``
+  les commandes données à son propre panneau : une trame dont le code n'est pas
+  vide ne vient pas d'un bouton, elle est ignorée.
+  Le détail d'une trame est dans ``params`` (ZHA 2.x) ou ``args`` (avant).
+  ZHA 2.x ne publie rien pour le SOS : il est vu au passage du panneau ZHA de
+  l'appareil à « déclenchée », sauf si ZHA y passe après des arrêts sans son
+  code maître. Avec ce code, le panneau ZHA est aussitôt remis à « désarmée » :
+  resté déclenché, il cacherait le SOS suivant.
 - **Ancienne centrale** : suivie seulement pendant le rodage, l'option de
   l'entrée faisant foi ; son arrêt vaut alors sans code (spec § 6).
 
@@ -35,7 +45,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import (
     CALLBACK_TYPE,
     Event,
@@ -43,6 +53,7 @@ from homeassistant.core import (
     HomeAssistant,
     callback,
 )
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
@@ -87,6 +98,15 @@ MODES_CLAVIER = {
     "Arm_Day_Home_Only": Mode.NUIT,
 }
 
+# Boutons d'une télécommande d'alarme (IAS ACE), reconnus sans réglage.
+BOUTONS_ALARME = {
+    f"{COMMANDE_ARM}:{DESARMER}": ACTION_DISARM,
+    f"{COMMANDE_ARM}:Arm_All_Zones": ACTION_ARMED_AWAY,
+    f"{COMMANDE_ARM}:Arm_Night_Sleep_Only": ACTION_ARMED_NIGHT,
+    f"{COMMANDE_ARM}:Arm_Day_Home_Only": ACTION_ARMED_NIGHT,
+    **dict.fromkeys(COMMANDES_PANIQUE, ACTION_PANIC),
+}
+
 # Retour d'état : état stable de la centrale → (service du panneau, écho de ZHA).
 # Le panneau ZHA n'a pas de mode Vacances : il est rendu comme Absent (Ruling 22).
 RETOURS = {
@@ -97,6 +117,12 @@ RETOURS = {
     Etat.DECLENCHEE: ("alarm_trigger", "panic"),
 }
 DUREE_ECHO = 5.0  # secondes pendant lesquelles l'écho d'un renvoi est attendu
+# Fin de la commande que ZHA publie quand trop d'arrêts sans son code maître
+# mettent son panneau en « déclenchée » (juste avant le changement d'état).
+SUFFIXE_ESSAIS_RATES = "_zha_armed_triggered"
+DUREE_SOS = 2.0  # secondes : même appui vu par l'événement et par le panneau
+PANNEAU_DESARME = "disarmed"
+PANNEAU_DECLENCHE = "triggered"
 DELAI_RENVOI = 10.0  # secondes au plus pour un appel de renvoi vers le clavier
 
 # Commande de la centrale, appelée dans la tâche (la coroutine n'existe qu'alors).
@@ -141,6 +167,10 @@ class Commandes:
         self._rodage = rodage
         self._desabonnements: list[CALLBACK_TYPE] = []
         self._debut = 0.0
+        # Panneau ZHA des télécommandes d'alarme : entité → adresse IEEE.
+        self._panneaux: dict[str, str] = {}
+        self._essais_rates: dict[str, float] = {}  # par adresse IEEE
+        self._sos: dict[str, float] = {}  # dernier SOS par télécommande
         self._horodatages: dict[str, str] = {}  # dernier horodatage des entités event
         # Dernier renvoi demandé par clavier (en attente, en cours ou réussi) ;
         # absent : rien de sûr.
@@ -179,6 +209,7 @@ class Commandes:
             )
         if any(self._retour(sous) for sous in self._claviers.values()):
             self._desabonnements.append(self._centrale.ecouter(self._etat_change))
+        self._suivre_panneaux()
 
     @callback
     def arreter(self) -> None:
@@ -200,15 +231,20 @@ class Commandes:
         if ieee is None:
             return
         commande = event.data.get("command")
+        args = next(
+            (d for cle in ("params", "args") if (d := event.data.get(cle)) and isinstance(d, dict)),
+            {},
+        )
+        if isinstance(commande, str) and commande.endswith(SUFFIXE_ESSAIS_RATES):
+            self._essais_rates[ieee] = dt_util.utcnow().timestamp()
         if (clavier := self._claviers.get(ieee)) is not None:
-            args = event.data.get("args")
-            self._commande_clavier(ieee, clavier, commande, args if isinstance(args, dict) else {})
+            self._commande_clavier(ieee, clavier, commande, args)
         for telecommande in self._telecommandes:
             if (
                 telecommande.data.get(CONF_SOURCE) == SOURCE_ZHA
                 and telecommande.data.get(CONF_IEEE) == ieee
             ):
-                self._bouton(telecommande, commande)
+                self._bouton_zha(telecommande, commande, args)
 
     @callback
     def _changement_event(self, event: Event[EventStateChangedData]) -> None:
@@ -325,13 +361,41 @@ class Commandes:
     # ------------------------------------------------------- télécommandes
 
     @callback
+    def _bouton_zha(
+        self, telecommande: ConfigSubentry, commande: Any, args: dict[str, Any]
+    ) -> None:
+        """Commande ZHA d'une télécommande ; ``arm`` est précisé par son mode."""
+        bouton = commande
+        if commande in COMMANDES_PANIQUE:
+            maintenant = dt_util.utcnow().timestamp()
+            dernier = self._sos.get(telecommande.subentry_id)
+            if dernier is not None and maintenant - dernier < DUREE_SOS:
+                return  # même appui, déjà vu
+            self._sos[telecommande.subentry_id] = maintenant
+        elif commande == COMMANDE_ARM:
+            if args.get("code", "") != "":
+                # Une télécommande n'a pas de touches : un code (ou ``None``) vient
+                # du panneau ZHA de l'appareil, commandé depuis Home Assistant.
+                _LOGGER.debug("Trame du panneau ZHA de %s ignorée", telecommande.title)
+                return
+            if isinstance(mode := args.get("arm_mode_description"), str):
+                bouton = f"{COMMANDE_ARM}:{mode}"
+        if any((telecommande.data.get(CONF_ACTIONS) or {}).values()):
+            self._bouton(telecommande, bouton)
+        elif isinstance(bouton, str) and (action := BOUTONS_ALARME.get(bouton)) is not None:
+            self._agir(telecommande, action)
+
+    @callback
     def _bouton(self, telecommande: ConfigSubentry, bouton: Any) -> None:
         if not isinstance(bouton, str) or not bouton:
             return
         actions = telecommande.data.get(CONF_ACTIONS) or {}
         action = next((a for a in ACTIONS_TELECOMMANDE if actions.get(a) == bouton), None)
-        if action is None:
-            return
+        if action is not None:
+            self._agir(telecommande, action)
+
+    @callback
+    def _agir(self, telecommande: ConfigSubentry, action: str) -> None:
         nom = telecommande.title
         ancienne = bool(telecommande.data.get(CONF_ANCIENNE_CENTRALE))
         if ancienne and not self._rodage():
@@ -356,6 +420,105 @@ class Commandes:
             # Une télécommande ne voit pas un refus : il est alerté (distante).
             self._lancer(
                 partial(self._centrale.async_armer, mode, code=None, source=nom, distante=True),
+                nom,
+            )
+
+    # --------------------------------- panneau ZHA des télécommandes d'alarme
+
+    def _suivre_panneaux(self) -> None:
+        """Suit le panneau ZHA de chaque télécommande ZHA qui en a un."""
+        appareils, entites = dr.async_get(self._hass), er.async_get(self._hass)
+        for telecommande in self._telecommandes:
+            ieee = telecommande.data.get(CONF_IEEE)
+            if telecommande.data.get(CONF_SOURCE) != SOURCE_ZHA or not ieee:
+                continue
+            appareil = appareils.async_get_device(connections={(dr.CONNECTION_ZIGBEE, ieee)})
+            if appareil is None:
+                continue
+            for entite in er.async_entries_for_device(entites, appareil.id):
+                if entite.domain == "alarm_control_panel" and entite.platform == "zha":
+                    self._panneaux[entite.entity_id] = ieee
+        if not self._panneaux:
+            return
+        self._desabonnements.append(
+            async_track_state_change_event(
+                self._hass, sorted(self._panneaux), self._changement_panneau
+            )
+        )
+        for panneau in self._panneaux:
+            if (etat := self._hass.states.get(panneau)) is not None:
+                self._remettre_panneau(panneau, etat.state)  # resté déclenché avant nous
+
+    @callback
+    def _changement_panneau(self, event: Event[EventStateChangedData]) -> None:
+        """SOS : le panneau ZHA passe à « déclenchée » ; il est ensuite désarmé."""
+        panneau = event.data["entity_id"]
+        ancien, nouveau = event.data["old_state"], event.data["new_state"]
+        if nouveau is None or (ancien is not None and ancien.state == nouveau.state):
+            return
+        ieee = self._panneaux[panneau]
+        if (
+            nouveau.state == PANNEAU_DECLENCHE
+            and ancien is not None  # retrouvé déclenché (redémarrage, retour) : pas un appui
+            and ancien.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+        ):
+            rate = self._essais_rates.get(ieee)
+            if rate is not None and dt_util.utcnow().timestamp() - rate < DUREE_SOS:
+                _LOGGER.debug("%s : déclenché par ZHA (arrêts sans code), pas un SOS", panneau)
+            else:
+                for telecommande in self._telecommandes_zha(ieee):
+                    # ZHA ne dit pas laquelle des trois commandes a été reçue.
+                    choisi = (telecommande.data.get(CONF_ACTIONS) or {}).get(ACTION_PANIC)
+                    self._bouton_zha(
+                        telecommande, choisi if choisi in COMMANDES_PANIQUE else "panic", {}
+                    )
+        self._remettre_panneau(panneau, nouveau.state)
+
+    def _telecommandes_zha(self, ieee: str) -> list[ConfigSubentry]:
+        return [
+            t
+            for t in self._telecommandes
+            if t.data.get(CONF_SOURCE) == SOURCE_ZHA and t.data.get(CONF_IEEE) == ieee
+        ]
+
+    @callback
+    def _remettre_panneau(self, panneau: str, etat: str) -> None:
+        """Désarme le panneau ZHA d'une télécommande, avec le code maître de ZHA.
+
+        Toujours désarmé, il ne compte pas d'arrêts ratés et montre chaque SOS.
+        """
+        if etat in (PANNEAU_DESARME, STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return
+        telecommandes = self._telecommandes_zha(self._panneaux[panneau])
+        nom = telecommandes[0].title
+        maitre = next((m for t in telecommandes if (m := t.data.get(CONF_CODE_MAITRE_ZHA))), None)
+        if maitre is None:
+            if etat == PANNEAU_DECLENCHE:
+                self._journaliser(
+                    f"{nom} : prochain SOS non reçu tant que son panneau ZHA reste déclenché "
+                    "(code maître ZHA à renseigner)",
+                    nom,
+                )
+            return
+        self._lancer(partial(self._async_desarmer_panneau, panneau, maitre, nom), nom)
+
+    async def _async_desarmer_panneau(self, panneau: str, maitre: str, nom: str) -> None:
+        try:
+            async with asyncio.timeout(DELAI_RENVOI):
+                await self._hass.services.async_call(
+                    "alarm_control_panel",
+                    "alarm_disarm",
+                    {"entity_id": panneau, "code": maitre},
+                    blocking=True,
+                )
+        except Exception as erreur:  # noqa: BLE001 - jamais bloquant ; type seul, sans code
+            _LOGGER.warning("Panneau ZHA de %s non désarmé (%s)", nom, type(erreur).__name__)
+            return
+        etat = self._hass.states.get(panneau)
+        if etat is not None and etat.state == PANNEAU_DECLENCHE:
+            self._journaliser(
+                f"{nom} : prochain SOS non reçu, panneau ZHA resté déclenché "
+                "(vérifier le code maître ZHA)",
                 nom,
             )
 

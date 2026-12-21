@@ -6,7 +6,7 @@
 
 Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la **centrale d'alarme** de la maison : modes **Absent**, **Nuit** et **Vacances**, délais de sortie et d'entrée, capteurs typés (ouvertures, mouvement, sabotage, fumée, fuite), codes par personne avec code sous contrainte, clavier et télécommandes Zigbee, sirène, journal et panneau latéral. L'état de l'alarme survit aux redémarrages.
 
-> **Version 0.2.4 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.5**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
+> **Version 0.2.5 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.6**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
 
 ## Table des matières
 
@@ -141,7 +141,7 @@ Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 
 | Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
 | Numéro de téléphone | Enregistré au format `0033…` : numéro appelé par les alertes vocales, et numéro reconnu à l'appel entrant. |
 | Rang dans la cascade d'appels | **0 = hors cascade** (défaut : une personne n'entre dans la cascade que si on l'y met) ; 1 est prévenu en premier. Plusieurs personnes au même rang sont prévenues ensemble. |
-| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.5. |
+| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.6. |
 
 Deux personnes ne peuvent pas avoir le même code, ni un code égal au code maître d'un clavier.
 
@@ -177,12 +177,24 @@ Une entité `event` (télécommande de l'ancienne centrale, par exemple) compte 
 | Champ | Rôle |
 |---|---|
 | Source | **Entité event** (le bouton est l'attribut `event_type`) ou **Commande ZHA** (le bouton est la commande reçue dans `zha_event`, avec l'adresse IEEE de l'appareil). |
-| Boutons | Pour chaque action (Marche Absent, Marche Nuit, Arrêt, Panique), le type d'événement ou la commande ZHA ; vide = aucune. |
+| Boutons | Pour chaque action (Marche Absent, Marche Nuit, Arrêt, Panique), le type d'événement ou la commande ZHA ; vide = aucune. Pour une **télécommande d'alarme Zigbee**, laissez les quatre champs vides : voir ci-dessous. |
 | Arrêt autorisé | Posséder la télécommande suffit pour arrêter, **sans code**. Désactivé par défaut. |
 | Pile | Facultatif : entité `sensor` de classe batterie (en %) de la télécommande. Si le champ est laissé vide à la création, la pile est **proposée automatiquement** depuis le même appareil. Modifiable par la reconfiguration. |
 | Ancienne centrale | Proposé **seulement en rodage** : voir [Mode rodage](#mode-rodage). |
 
 Une télécommande se **reconfigure** (source, boutons, arrêt autorisé, pile) depuis sa sous-entrée.
+
+**Télécommande d'alarme Zigbee** (ADEO ZB-Keyfob-D0000 de Leroy Merlin, par exemple) : choisissez **Commande ZHA**, saisissez l'adresse IEEE de l'appareil et laissez les quatre boutons **vides** ; ils sont reconnus d'office. Pour changer une association, remplissez les champs ; seuls les champs remplis comptent alors.
+
+| Bouton | Valeur à saisir | Reconnu d'office comme |
+|---|---|---|
+| Tout armer | `arm:Arm_All_Zones` | Marche Absent |
+| Armer jour / maison | `arm:Arm_Day_Home_Only` | Marche Nuit |
+| Armer nuit | `arm:Arm_Night_Sleep_Only` | Marche Nuit |
+| Désarmer | `arm:Disarm` | Arrêt, si « Arrêt autorisé » est coché |
+| SOS | `panic` | Panique |
+
+Pour le **SOS**, saisissez aussi le **Code maître ZHA** (celui des options d'alarme de ZHA, pas celui d'une personne). ZHA ne publie pas d'événement pour ce bouton : il met en « déclenchée » le panneau d'alarme qu'il a créé pour l'appareil, et la centrale suit ce panneau. Elle le remet ensuite à « désarmée » avec ce code, sinon il resterait déclenché et cacherait les SOS suivants. Ce panneau ZHA reste donc « désarmée » même quand la maison est en marche ; vous pouvez le masquer, mais **ne le désactivez pas**. Les commandes données à ce panneau depuis Home Assistant n'arrêtent pas la centrale. Après l'appairage d'une nouvelle télécommande, ajoutez-la ici (ou rechargez l'intégration) pour que son panneau soit suivi.
 
 ### Sous-entrée Clavier
 
@@ -198,7 +210,7 @@ Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reç
 
 ## Alertes
 
-Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.5** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
+Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.6** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
 
 ### Catégories
 
@@ -261,7 +273,7 @@ Si le code sous contrainte est saisi alors qu'une alerte est déjà ouverte (un 
 
 ### Service de secours
 
-Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.5.
+Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.6.
 
 ### Surveillance de la chaîne
 
@@ -546,13 +558,13 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Limites connues
 
-- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.5 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
+- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.6 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
 - **Un seul appel à la fois** (ligne OVH Découverte) : un appel entrant pendant un appel d'alerte trouve la ligne occupée, et les appels d'alerte attendent la fin d'un appel entrant.
 - Le menu entrant est en **lecture seule** : pas de marche, d'arrêt ni d'acquittement par téléphone avant le lot 3.
 - Les **notifications critiques** ne sonnent en mode silencieux que si l'iPhone l'autorise pour l'application Companion.
 - **Contrainte** : invisible dans l'intégration, mais pas dans la trace technique des appels `notify` de Home Assistant (voir [Contrainte et invisibilité](#contrainte-et-invisibilité)).
 - **ZHA marque un appareil sur pile injoignable après environ 2 heures** de silence. Un capteur Zigbee sur pile qui s'endort ne devient donc `unavailable` qu'après ce délai, et le délai de surveillance de l'intégration (15 min par défaut) s'y ajoute : un capteur mort peut rester non signalé plus de 2 heures.
-- Les touches **panique, urgence et incendie** du clavier KEPZB-110 sont attendues en `zha_event` ; à vérifier sur l'appareil, sinon la panique au clavier n'atteint pas la centrale.
+- Les touches **panique, urgence et incendie** d'un **clavier** sont attendues en `zha_event`, que ZHA 2.5 ne publie plus pour elles : la panique au clavier n'atteint pas la centrale avec cette version (celle d'une télécommande, si).
 - Réglez `alarm_failed_tries` dans les options d'alarme de ZHA pour que les codes faux au clavier ne déclenchent pas le panneau ZHA lui-même.
 - Une seule zone : la maison. Une seule instance.
 - Les télécommandes et les claviers se modifient en les supprimant puis en les recréant.
@@ -581,7 +593,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Feuille de route
 
-Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.5), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
+Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.6), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
 
 ## Changelog
 
