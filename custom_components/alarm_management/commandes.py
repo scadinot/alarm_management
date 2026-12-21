@@ -568,7 +568,7 @@ class Commandes:
         if etat is not None and etat.state == PANNEAU_DECLENCHE:
             self._journaliser(
                 f"{nom} : prochain SOS non reçu, panneau ZHA resté déclenché "
-                "(vérifier le code maître ZHA)",
+                "(code maître ZHA refusé : le saisir dans la télécommande)",
                 nom,
             )
 

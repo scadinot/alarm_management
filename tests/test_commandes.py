@@ -1171,7 +1171,7 @@ def paniques(entree, monkeypatch) -> list[str]:
         (options_zha(MAITRE), MAITRE, ""),  # lu dans ZHA
         ({}, "1234", ""),  # jamais changé : ZHA n'enregistre pas sa valeur d'usine
         ({"custom_configuration": {"zha_options": {}}}, "1234", ""),
-        (options_zha(MAITRE), MAITRE, "9999"),  # le code de ZHA prime sur un code périmé
+        (options_zha(MAITRE), MAITRE, "9999"),  # le code enregistré dans ZHA prime sur le code saisi
         (OPTIONS_ZHA_ILLISIBLES, MAITRE, MAITRE),  # secours : code saisi
         ({}, MAITRE, MAITRE),
     ],
@@ -1297,7 +1297,7 @@ async def test_sos_code_maitre_faux_signale(hass, freezer, saisi):
     await hass.async_block_till_done()
     assert entree.runtime_data.machine.etat is Etat.DECLENCHEE
     assert len(panneau.appels) == 1  # pas de boucle
-    assert any("vérifier le code maître ZHA" in m for m in messages(entree))
+    assert any("code maître ZHA refusé" in m for m in messages(entree))
 
 
 async def test_sos_evenement_et_panneau_une_seule_panique(hass, freezer, monkeypatch):
