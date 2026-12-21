@@ -169,6 +169,7 @@ class Commandes:
         self._debut = 0.0
         # Panneau ZHA des télécommandes d'alarme : entité → adresse IEEE.
         self._panneaux: dict[str, str] = {}
+        self._etats_panneaux: dict[str, str] = {}  # dernier état réel, par entité
         self._essais_rates: dict[str, float] = {}  # par adresse IEEE
         self._sos: dict[str, float] = {}  # dernier SOS par télécommande
         self._horodatages: dict[str, str] = {}  # dernier horodatage des entités event
@@ -446,21 +447,35 @@ class Commandes:
             )
         )
         for panneau in self._panneaux:
-            if (etat := self._hass.states.get(panneau)) is not None:
+            etat = self._hass.states.get(panneau)
+            if etat is not None and etat.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                self._etats_panneaux[panneau] = etat.state
                 self._remettre_panneau(panneau, etat.state)  # resté déclenché avant nous
 
     @callback
     def _changement_panneau(self, event: Event[EventStateChangedData]) -> None:
-        """SOS : le panneau ZHA passe à « déclenchée » ; il est ensuite désarmé."""
+        """SOS : le panneau ZHA passe à « déclenchée » ; il est ensuite désarmé.
+
+        Une télécommande muette devient indisponible (6 h pour ZHA) : son SOS fait
+        alors passer le panneau d'« indisponible » à « déclenchée ». L'appui se juge
+        donc sur le dernier état réel. S'il est inconnu, il compte comme un SOS
+        quand le code maître est donné : le panneau n'est alors jamais laissé déclenché.
+        """
         panneau = event.data["entity_id"]
-        ancien, nouveau = event.data["old_state"], event.data["new_state"]
-        if nouveau is None or (ancien is not None and ancien.state == nouveau.state):
+        nouveau = event.data["new_state"]
+        if nouveau is None or nouveau.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return
+        ancien = self._etats_panneaux.get(panneau)
+        self._etats_panneaux[panneau] = nouveau.state
+        if nouveau.state == ancien and event.data["old_state"] is not None and (
+            event.data["old_state"].state == ancien
+        ):
+            return  # attributs seuls
         ieee = self._panneaux[panneau]
-        if (
-            nouveau.state == PANNEAU_DECLENCHE
-            and ancien is not None  # retrouvé déclenché (redémarrage, retour) : pas un appui
-            and ancien.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+        if nouveau.state == PANNEAU_DECLENCHE and (
+            ancien != PANNEAU_DECLENCHE
+            if ancien is not None
+            else any(t.data.get(CONF_CODE_MAITRE_ZHA) for t in self._telecommandes_zha(ieee))
         ):
             rate = self._essais_rates.get(ieee)
             if rate is not None and dt_util.utcnow().timestamp() - rate < DUREE_SOS:

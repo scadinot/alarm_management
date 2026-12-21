@@ -1204,16 +1204,39 @@ async def test_sos_sans_code_maitre(hass, freezer, monkeypatch):
     assert any("prochain SOS non reçu" in m for m in messages(entree))
 
 
-@pytest.mark.parametrize("avant", ["triggered", "unavailable", "unknown"])
-async def test_panneau_retrouve_declenche_pas_un_sos(hass, freezer, avant):
-    """Déjà déclenché au démarrage, ou à son retour : remis en état, sans panique."""
-    panneau = PanneauZha(hass, avant)
+async def test_panneau_retrouve_declenche_pas_un_sos(hass, freezer):
+    """Déjà déclenché au démarrage : remis en état, sans panique."""
+    panneau = PanneauZha(hass, "triggered")
     entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
-    if avant != "triggered":
-        panneau.etat("triggered")
-        await hass.async_block_till_done()
     assert entree.runtime_data.machine.etat is Etat.ARRETEE
     assert hass.states.get(panneau.entite).state == "disarmed"
+
+
+@pytest.mark.parametrize("depart", ["disarmed", "unavailable"])
+async def test_sos_d_une_telecommande_devenue_indisponible(hass, freezer, monkeypatch, depart):
+    """ZHA la dit indisponible après 6 h de silence : son SOS doit passer quand même."""
+    panneau = PanneauZha(hass, depart)
+    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
+    appels = paniques(entree, monkeypatch)
+    panneau.etat("unavailable")
+    await hass.async_block_till_done()
+    assert appels == []
+    panneau.sos()
+    await hass.async_block_till_done()
+    assert appels == ["Porte-clés Zigbee"]
+    assert hass.states.get(panneau.entite).state == "disarmed"
+
+
+@pytest.mark.parametrize("depart", ["triggered", "unavailable"])
+async def test_retour_d_un_panneau_reste_declenche_pas_un_sos(hass, freezer, monkeypatch, depart):
+    """Sans code maître, un panneau laissé déclenché peut revenir tel quel."""
+    panneau = PanneauZha(hass, depart)
+    entree = await installer(hass, porte_cles_alarme())
+    appels = paniques(entree, monkeypatch)
+    for etat in ("unavailable", "triggered"):
+        panneau.etat(etat)
+        await hass.async_block_till_done()
+    assert appels == []
 
 
 async def test_sos_code_maitre_faux_signale(hass, freezer):
