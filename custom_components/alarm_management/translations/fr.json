@@ -258,7 +258,7 @@
           "data_description": {
             "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code.",
             "entite_pile": "Vide = pile du même appareil, s'il y en a une.",
-            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Sans lui, seul le premier SOS peut être reçu."
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. À laisser vide : il est lu dans ZHA. À saisir seulement si le journal le dit illisible."
           },
           "sections": {
             "actions": {
@@ -288,7 +288,7 @@
           "data_description": {
             "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code.",
             "entite_pile": "Vide = pas de suivi de pile.",
-            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Sans lui, seul le premier SOS peut être reçu. Vide en modification = code actuel gardé."
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. À laisser vide : il est lu dans ZHA. À saisir seulement si le journal le dit illisible. Vide en modification = code actuel gardé."
           },
           "sections": {
             "actions": {

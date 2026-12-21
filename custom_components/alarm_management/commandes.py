@@ -29,7 +29,7 @@
   Le détail d'une trame est dans ``params`` (ZHA 2.x) ou ``args`` (avant).
   ZHA 2.x ne publie rien pour le SOS : il est vu au passage du panneau ZHA de
   l'appareil à « déclenchée », sauf si ZHA y passe après des arrêts sans son
-  code maître. Avec ce code, le panneau ZHA est aussitôt remis à « désarmée » :
+  code maître. Avec ce code, lu dans ZHA, le panneau est remis à « désarmée » :
   resté déclenché, il cacherait le SOS suivant.
 - **Ancienne centrale** : suivie seulement pendant le rodage, l'option de
   l'entrée faisant foi ; son arrêt vaut alors sans code (spec § 6).
@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -106,6 +106,11 @@ BOUTONS_ALARME = {
     f"{COMMANDE_ARM}:Arm_Day_Home_Only": ACTION_ARMED_NIGHT,
     **dict.fromkeys(COMMANDES_PANIQUE, ACTION_PANIC),
 }
+
+# Code maître dans les options de l'entrée ZHA (Home Assistant 2026.12). ZHA
+# n'enregistre pas une valeur égale à sa valeur d'usine.
+OPTIONS_CODE_MAITRE_ZHA = ("custom_configuration", "zha_alarm_options", "alarm_master_code")
+CODE_MAITRE_ZHA_USINE = "1234"
 
 # Retour d'état : état stable de la centrale → (service du panneau, écho de ZHA).
 # Le panneau ZHA n'a pas de mode Vacances : il est rendu comme Absent (Ruling 22).
@@ -459,7 +464,7 @@ class Commandes:
         Une télécommande muette devient indisponible (6 h pour ZHA) : son SOS fait
         alors passer le panneau d'« indisponible » à « déclenchée ». L'appui se juge
         donc sur le dernier état réel. S'il est inconnu, il compte comme un SOS
-        quand le code maître est donné : le panneau n'est alors jamais laissé déclenché.
+        quand le code maître est connu : le panneau n'est alors jamais laissé déclenché.
         """
         panneau = event.data["entity_id"]
         nouveau = event.data["new_state"]
@@ -475,7 +480,7 @@ class Commandes:
         if nouveau.state == PANNEAU_DECLENCHE and (
             ancien != PANNEAU_DECLENCHE
             if ancien is not None
-            else any(t.data.get(CONF_CODE_MAITRE_ZHA) for t in self._telecommandes_zha(ieee))
+            else self._code_maitre(panneau) is not None
         ):
             rate = self._essais_rates.get(ieee)
             if rate is not None and dt_util.utcnow().timestamp() - rate < DUREE_SOS:
@@ -496,6 +501,37 @@ class Commandes:
             if t.data.get(CONF_SOURCE) == SOURCE_ZHA and t.data.get(CONF_IEEE) == ieee
         ]
 
+    def _code_maitre(self, panneau: str) -> str | None:
+        """Code maître de ZHA, relu à chaque fois ; ``None`` s'il est illisible.
+
+        Dans l'ordre : celui enregistré dans ZHA, celui saisi dans la télécommande,
+        la valeur d'usine de ZHA (réglage absent, donc jamais changé).
+        """
+        saisi = next(
+            (
+                code
+                for t in self._telecommandes_zha(self._panneaux[panneau])
+                if (code := t.data.get(CONF_CODE_MAITRE_ZHA))
+            ),
+            None,
+        )
+        entite = er.async_get(self._hass).async_get(panneau)
+        entree_zha = (
+            self._hass.config_entries.async_get_entry(entite.config_entry_id)
+            if entite is not None and entite.config_entry_id
+            else None
+        )
+        if entree_zha is None:
+            return saisi
+        valeur: Any = entree_zha.options
+        for cle in OPTIONS_CODE_MAITRE_ZHA:
+            if not isinstance(valeur, Mapping):
+                return saisi
+            if cle not in valeur:
+                return saisi or CODE_MAITRE_ZHA_USINE
+            valeur = valeur[cle]
+        return valeur if isinstance(valeur, str) and valeur else saisi
+
     @callback
     def _remettre_panneau(self, panneau: str, etat: str) -> None:
         """Désarme le panneau ZHA d'une télécommande, avec le code maître de ZHA.
@@ -504,14 +540,13 @@ class Commandes:
         """
         if etat in (PANNEAU_DESARME, STATE_UNAVAILABLE, STATE_UNKNOWN):
             return
-        telecommandes = self._telecommandes_zha(self._panneaux[panneau])
-        nom = telecommandes[0].title
-        maitre = next((m for t in telecommandes if (m := t.data.get(CONF_CODE_MAITRE_ZHA))), None)
+        nom = self._telecommandes_zha(self._panneaux[panneau])[0].title
+        maitre = self._code_maitre(panneau)
         if maitre is None:
             if etat == PANNEAU_DECLENCHE:
                 self._journaliser(
                     f"{nom} : prochain SOS non reçu tant que son panneau ZHA reste déclenché "
-                    "(code maître ZHA à renseigner)",
+                    "(code maître ZHA illisible : le saisir dans la télécommande)",
                     nom,
                 )
             return

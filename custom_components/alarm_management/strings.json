@@ -258,7 +258,7 @@
           "data_description": {
             "arret_autorise": "Owning the remote is enough to disarm, without a code.",
             "entite_pile": "Empty = the same device's battery, if it has one.",
-            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Without it, only the first SOS may be received."
+            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Leave it empty: it is read from ZHA. Fill it in only if the log says it cannot be read."
           },
           "sections": {
             "actions": {
@@ -288,7 +288,7 @@
           "data_description": {
             "arret_autorise": "Owning the remote is enough to disarm, without a code.",
             "entite_pile": "Empty = no battery tracking.",
-            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Without it, only the first SOS may be received. Empty when editing = current code kept."
+            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Leave it empty: it is read from ZHA. Fill it in only if the log says it cannot be read. Empty when editing = current code kept."
           },
           "sections": {
             "actions": {
