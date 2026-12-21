@@ -13,6 +13,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import (
+    ConfigEntry,
     SOURCE_RECONFIGURE,
     ConfigSubentry,
     ConfigSubentryFlow,
@@ -66,7 +67,6 @@ from .const import (
     SOURCE_EVENT,
     SOURCE_ZHA,
     SOUS_ENTREE_CAPTEUR,
-    SOUS_ENTREE_CLAVIER,
     SOUS_ENTREE_PERSONNE,
 )
 from .machine import DEFAUTS_PAR_TYPE, Mode, TypeCapteur
@@ -299,12 +299,11 @@ class PersonneFlow(ConfigSubentryFlow):
             erreurs[CONF_CONTRAINTE] = "code_invalide"
         elif contrainte and not code and code_conserve is None:
             erreurs[CONF_CONTRAINTE] = "contrainte_sans_code"
-        # Un code maître de clavier est ignoré au clavier (Ruling 23) : aucune
-        # personne ne peut l'avoir.
+        # Un code maître ZHA (clavier, télécommande) est ignoré au clavier
+        # (Ruling 23) : aucune personne ne peut l'avoir.
         maitres = {
             sous_entree.data.get(CONF_CODE_MAITRE_ZHA)
             for sous_entree in self._get_entry().subentries.values()
-            if sous_entree.subentry_type == SOUS_ENTREE_CLAVIER
         } - {None, ""}
         for champ, valeur in ((CONF_CODE, code), (CONF_CONTRAINTE, contrainte)):
             if valeur and champ not in erreurs and valeur in maitres:
@@ -594,6 +593,25 @@ def _selecteur_pile() -> selector.EntitySelector:
     )
 
 
+async def _code_maitre_pris(
+    hass: HomeAssistant, entree: ConfigEntry, maitre: str | None
+) -> bool:
+    """Vrai si ``maitre`` est le code (ou le code sous contrainte) d'une personne."""
+    empreintes = [
+        empreinte
+        for sous_entree in entree.subentries.values()
+        if sous_entree.subentry_type == SOUS_ENTREE_PERSONNE
+        for empreinte in (
+            sous_entree.data.get(CONF_CODE),
+            sous_entree.data.get(CONF_CONTRAINTE),
+        )
+        if empreinte
+    ]
+    return bool(maitre and empreintes) and await hass.async_add_executor_job(
+        _code_utilise, maitre, empreintes
+    )
+
+
 class TelecommandeFlow(ConfigSubentryFlow):
     """Télécommande : un bouton (événement ou commande ZHA) par action."""
 
@@ -625,9 +643,16 @@ class TelecommandeFlow(ConfigSubentryFlow):
                 )
             ),
             vol.Required(CONF_ARRET_AUTORISE, default=False): _BOOLEEN,
+            vol.Optional(CONF_CODE_MAITRE_ZHA): _SECRET,
         }
         if rodage:
             champs[vol.Required(CONF_ANCIENNE_CENTRALE, default=False)] = _BOOLEEN
+        # Jamais de code renvoyé dans le formulaire réaffiché.
+        suggestions = {
+            cle: valeur
+            for cle, valeur in (suggestions or {}).items()
+            if cle != CONF_CODE_MAITRE_ZHA
+        }
         return self.async_show_form(
             step_id=etape,
             data_schema=self.add_suggested_values_to_schema(
@@ -636,7 +661,7 @@ class TelecommandeFlow(ConfigSubentryFlow):
             errors=erreurs,
         )
 
-    def _valider(
+    async def _valider(
         self,
         saisie: dict[str, Any],
         ancienne_centrale: bool = False,
@@ -660,6 +685,9 @@ class TelecommandeFlow(ConfigSubentryFlow):
             ieee = normaliser_ieee(saisie.get(CONF_IEEE))
             if ieee is None:
                 erreurs[CONF_IEEE] = "ieee_invalide"
+        maitre = _texte(saisie.get(CONF_CODE_MAITRE_ZHA)) if source == SOURCE_ZHA else None
+        if await _code_maitre_pris(self.hass, self._get_entry(), maitre):
+            erreurs[CONF_CODE_MAITRE_ZHA] = "code_deja_utilise"
         if erreurs:
             return erreurs, {}
         actions = saisie.get(CONF_ACTIONS) or {}
@@ -677,6 +705,8 @@ class TelecommandeFlow(ConfigSubentryFlow):
             CONF_ANCIENNE_CENTRALE: bool(saisie.get(CONF_ANCIENNE_CENTRALE, False))
             if rodage
             else ancienne_centrale,
+            # Code maître de ZHA (pas celui d'une personne) : en clair.
+            CONF_CODE_MAITRE_ZHA: maitre or "",
             CONF_ENTITE_PILE: _texte(saisie.get(CONF_ENTITE_PILE)),
         }
 
@@ -686,7 +716,7 @@ class TelecommandeFlow(ConfigSubentryFlow):
         """Création ; la pile de l'appareil est proposée si le champ est vide."""
         if user_input is None:
             return self._afficher("user", None, {})
-        erreurs, donnees = self._valider(user_input)
+        erreurs, donnees = await self._valider(user_input)
         if erreurs:
             return self._afficher("user", user_input, erreurs)
         if donnees[CONF_ENTITE_PILE] is None:
@@ -717,11 +747,13 @@ class TelecommandeFlow(ConfigSubentryFlow):
                     ieee=sous_entree.data.get(CONF_IEEE),
                 )
             return self._afficher("reconfigure", suggestions, {})
-        erreurs, donnees = self._valider(
+        erreurs, donnees = await self._valider(
             user_input, bool(sous_entree.data.get(CONF_ANCIENNE_CENTRALE, False))
         )
         if erreurs:
             return self._afficher("reconfigure", user_input, erreurs)
+        if donnees[CONF_SOURCE] == SOURCE_ZHA and not donnees[CONF_CODE_MAITRE_ZHA]:
+            donnees[CONF_CODE_MAITRE_ZHA] = sous_entree.data.get(CONF_CODE_MAITRE_ZHA, "")
         return self.async_update_and_abort(
             self._get_entry(),
             sous_entree,
@@ -777,19 +809,7 @@ class ClavierFlow(ConfigSubentryFlow):
         if maitre:
             # Le code maître est ignoré au clavier (Ruling 23) : il ne peut
             # pas être le code (ou le code sous contrainte) d'une personne.
-            empreintes = [
-                empreinte
-                for sous_entree in self._get_entry().subentries.values()
-                if sous_entree.subentry_type == SOUS_ENTREE_PERSONNE
-                for empreinte in (
-                    sous_entree.data.get(CONF_CODE),
-                    sous_entree.data.get(CONF_CONTRAINTE),
-                )
-                if empreinte
-            ]
-            if empreintes and await self.hass.async_add_executor_job(
-                _code_utilise, maitre, empreintes
-            ):
+            if await _code_maitre_pris(self.hass, self._get_entry(), maitre):
                 erreurs[CONF_CODE_MAITRE_ZHA] = "code_deja_utilise"
         if erreurs:
             return erreurs, {}

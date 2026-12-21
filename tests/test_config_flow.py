@@ -780,8 +780,31 @@ async def test_telecommande_ancienne_centrale_par_defaut_faux(hass, entree):
         },
         "arret_autorise": False,
         "ancienne_centrale": False,
+        "code_maitre_zha": "",
         "entite_pile": None,
     }
+
+
+async def test_telecommande_code_maitre_zha(hass, entree):
+    """Refusé s'il est à une personne, jamais réaffiché, gardé si laissé vide."""
+    entree.add_to_hass(hass)
+    await _sous_entree(hass, entree, "personne", {"nom": "A", "code": CODE_B})
+    saisie = {"nom": "SOS", "source": "zha", "ieee": "00158d0001a2b3c4", "actions": {}}
+    result = await _sous_entree(
+        hass, entree, "telecommande", {**saisie, "code_maitre_zha": CODE_B}
+    )
+    assert result["errors"] == {"code_maitre_zha": "code_deja_utilise"}
+    assert _suggere(result["data_schema"], "code_maitre_zha") is None
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**saisie, "code_maitre_zha": MAITRE}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (t,) = _sous_entrees(entree, "telecommande")
+    assert t.data["code_maitre_zha"] == MAITRE
+    formulaire, result = await _reconfigurer(hass, entree, t, saisie)
+    assert _suggere(formulaire["data_schema"], "code_maitre_zha") is None
+    assert result["reason"] == "reconfigure_successful"
+    assert entree.subentries[t.subentry_id].data["code_maitre_zha"] == MAITRE
 
 
 def _telecommande_avec_pile(hass, *, ieee=None):

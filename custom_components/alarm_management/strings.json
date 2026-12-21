@@ -252,16 +252,18 @@
             "ieee": "Zigbee IEEE address",
             "arret_autorise": "Disarm allowed",
             "ancienne_centrale": "Old alarm panel (break-in only)",
-            "entite_pile": "Battery entity"
+            "entite_pile": "Battery entity",
+            "code_maitre_zha": "ZHA master code (alarm remote with SOS)"
           },
           "data_description": {
             "arret_autorise": "Owning the remote is enough to disarm, without a code.",
-            "entite_pile": "Empty = the same device's battery, if it has one."
+            "entite_pile": "Empty = the same device's battery, if it has one.",
+            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Without it, only the first SOS may be received."
           },
           "sections": {
             "actions": {
               "name": "Buttons",
-              "description": "Event type or ZHA command of each button; empty = none.",
+              "description": "Event type or ZHA command of each button; empty = none. Zigbee alarm remote (ZHA command): leave all four empty, its buttons are recognised automatically; or enter arm:Arm_All_Zones, arm:Arm_Day_Home_Only, arm:Disarm, panic.",
               "data": {
                 "armed_away": "Arm away",
                 "armed_night": "Arm night",
@@ -280,16 +282,18 @@
             "ieee": "Zigbee IEEE address",
             "arret_autorise": "Disarm allowed",
             "ancienne_centrale": "Old alarm panel (break-in only)",
-            "entite_pile": "Battery entity"
+            "entite_pile": "Battery entity",
+            "code_maitre_zha": "ZHA master code (alarm remote with SOS)"
           },
           "data_description": {
             "arret_autorise": "Owning the remote is enough to disarm, without a code.",
-            "entite_pile": "Empty = no battery tracking."
+            "entite_pile": "Empty = no battery tracking.",
+            "code_maitre_zha": "The code set in the ZHA alarm options, not a person's code. Without it, only the first SOS may be received. Empty when editing = current code kept."
           },
           "sections": {
             "actions": {
               "name": "Buttons",
-              "description": "Event type or ZHA command of each button; empty = none.",
+              "description": "Event type or ZHA command of each button; empty = none. Zigbee alarm remote (ZHA command): leave all four empty, its buttons are recognised automatically; or enter arm:Arm_All_Zones, arm:Arm_Day_Home_Only, arm:Disarm, panic.",
               "data": {
                 "armed_away": "Arm away",
                 "armed_night": "Arm night",
@@ -303,7 +307,8 @@
       "error": {
         "nom_requis": "Enter a name.",
         "entite_event_requise": "Choose the event entity.",
-        "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits."
+        "ieee_invalide": "Enter an IEEE address of 16 hexadecimal digits.",
+        "code_deja_utilise": "This code belongs to a person: choose another master code."
       },
       "abort": {
         "reconfigure_successful": "Changes saved."

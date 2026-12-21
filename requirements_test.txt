@@ -1,3 +1,6 @@
 pytest-homeassistant-custom-component==0.13.375
 pytest-cov>=5.0
 home-assistant-frontend==20260930.5
+# Version demandée par le Home Assistant des tests : la 10.0 a retiré une fonction
+# que pytest-homeassistant-custom-component remplace dans chaque test.
+habluetooth==7.1.2

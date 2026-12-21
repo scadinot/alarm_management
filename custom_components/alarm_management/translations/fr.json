@@ -252,16 +252,18 @@
             "ieee": "Adresse IEEE Zigbee",
             "arret_autorise": "Arrêt autorisé",
             "ancienne_centrale": "Ancienne centrale (rodage seulement)",
-            "entite_pile": "Entité de pile"
+            "entite_pile": "Entité de pile",
+            "code_maitre_zha": "Code maître ZHA (télécommande d'alarme avec SOS)"
           },
           "data_description": {
             "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code.",
-            "entite_pile": "Vide = pile du même appareil, s'il y en a une."
+            "entite_pile": "Vide = pile du même appareil, s'il y en a une.",
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Sans lui, seul le premier SOS peut être reçu."
           },
           "sections": {
             "actions": {
               "name": "Boutons",
-              "description": "Type d'événement ou commande ZHA de chaque bouton ; vide = aucune.",
+              "description": "Type d'événement ou commande ZHA de chaque bouton ; vide = aucune. Télécommande d'alarme Zigbee (commande ZHA) : laisser les quatre champs vides, ses boutons sont reconnus d'office ; ou saisir arm:Arm_All_Zones, arm:Arm_Day_Home_Only, arm:Disarm, panic.",
               "data": {
                 "armed_away": "Marche Absent",
                 "armed_night": "Marche Nuit",
@@ -280,16 +282,18 @@
             "ieee": "Adresse IEEE Zigbee",
             "arret_autorise": "Arrêt autorisé",
             "ancienne_centrale": "Ancienne centrale (rodage seulement)",
-            "entite_pile": "Entité de pile"
+            "entite_pile": "Entité de pile",
+            "code_maitre_zha": "Code maître ZHA (télécommande d'alarme avec SOS)"
           },
           "data_description": {
             "arret_autorise": "Posséder la télécommande suffit pour arrêter, sans code.",
-            "entite_pile": "Vide = pas de suivi de pile."
+            "entite_pile": "Vide = pas de suivi de pile.",
+            "code_maitre_zha": "Le code réglé dans les options d'alarme de ZHA, pas celui d'une personne. Sans lui, seul le premier SOS peut être reçu. Vide en modification = code actuel gardé."
           },
           "sections": {
             "actions": {
               "name": "Boutons",
-              "description": "Type d'événement ou commande ZHA de chaque bouton ; vide = aucune.",
+              "description": "Type d'événement ou commande ZHA de chaque bouton ; vide = aucune. Télécommande d'alarme Zigbee (commande ZHA) : laisser les quatre champs vides, ses boutons sont reconnus d'office ; ou saisir arm:Arm_All_Zones, arm:Arm_Day_Home_Only, arm:Disarm, panic.",
               "data": {
                 "armed_away": "Marche Absent",
                 "armed_night": "Marche Nuit",
@@ -303,7 +307,8 @@
       "error": {
         "nom_requis": "Saisir un nom.",
         "entite_event_requise": "Choisir l'entité event.",
-        "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux."
+        "ieee_invalide": "Saisir une adresse IEEE de 16 chiffres hexadécimaux.",
+        "code_deja_utilise": "Ce code est celui d'une personne : choisissez un autre code maître."
       },
       "abort": {
         "reconfigure_successful": "Modifications enregistrées."
