@@ -1093,7 +1093,11 @@ OPTIONS_ZHA_ILLISIBLES = {"custom_configuration": {"zha_alarm_options": "autre f
 
 class PanneauZha:
     """Panneau ZHA d'une télécommande, avec les règles de ZHA 2.5.2 : un arrêt sans
-    code maître est compté s'il est en marche, et le 3e le met en « déclenchée »."""
+    code maître est compté s'il est en marche, et le 3e le met en « déclenchée ».
+
+    ZHA n'annonce un état que s'il diffère du dernier annoncé, qu'il ne retient
+    qu'**après** avoir prévenu Home Assistant : désarmé pendant cette annonce, il
+    garde l'état d'avant pour dernier annoncé, et tait le même changement ensuite."""
 
     def __init__(
         self, hass, etat: str = "disarmed", *, options: dict | None = None, maitre: str = MAITRE
@@ -1114,11 +1118,16 @@ class PanneauZha:
             device_id=appareil.id,
             config_entry=entree_zha,
         ).entity_id
+        self.reel, self.annonce = "disarmed", None  # état dans ZHA, dernier annoncé
         self.etat(etat)
         hass.services.async_register("alarm_control_panel", "alarm_disarm", self._service)
 
     def etat(self, etat: str) -> None:
-        self.hass.states.async_set(self.entite, etat)
+        if etat != "unavailable":
+            self.reel = etat
+        if etat != self.annonce:
+            self.hass.states.async_set(self.entite, etat)
+            self.annonce = etat
 
     async def _service(self, appel) -> None:
         self.appels.append(dict(appel.data))
@@ -1131,7 +1140,7 @@ class PanneauZha:
         if description != "Disarm":
             self.etat("armed_away" if description == "Arm_All_Zones" else "armed_home")
             return
-        if code == self.maitre or self.hass.states.get(self.entite).state == "disarmed":
+        if code == self.maitre or self.reel == "disarmed":
             self.essais = 0
             self.etat("disarmed")
             return
@@ -1183,17 +1192,33 @@ async def test_sos_vu_par_le_panneau_zha(
     panneau = PanneauZha(hass, options=options, maitre=maitre)
     entree = await installer(hass, porte_cles_alarme(code_maitre_zha=saisi))
     appels = paniques(entree, monkeypatch)
-    for _ in range(2):
+    for _ in range(3):
         panneau.sos()
         await hass.async_block_till_done()
-        assert hass.states.get(panneau.entite).state == "disarmed"
+        assert hass.states.get(panneau.entite).state == panneau.reel == "disarmed"
         freezer.tick(10)
-    assert appels == ["Porte-clés Zigbee"] * 2
-    assert [a["code"] for a in panneau.appels] == [maitre] * 2
+    assert appels == ["Porte-clés Zigbee"] * 3
+    assert [a["code"] for a in panneau.appels] == [maitre] * 3
     assert not any(maitre in m for m in messages(entree))
     assert not any(
         maitre in e.getMessage() for e in caplog.records if "alarm_management" in e.name
     )
+
+
+@pytest.mark.parametrize("ancien_ha", [False, True])
+async def test_panneau_zha_trouve_sans_fonction_depreciee(hass, monkeypatch, ancien_ha):
+    """``async_get_device`` disparaît en 2027.8 ; un Home Assistant plus ancien n'a qu'elle."""
+    panneau = PanneauZha(hass)
+    if ancien_ha:
+        monkeypatch.delattr(dr.DeviceRegistry, "async_get_devices")
+    else:
+        monkeypatch.delattr(dr.DeviceRegistry, "async_get_device")
+    entree = await installer(hass, porte_cles_alarme())
+    appels = paniques(entree, monkeypatch)
+    panneau.sos()
+    await hass.async_block_till_done()
+    assert appels == ["Porte-clés Zigbee"]
+    assert hass.states.get(panneau.entite).state == "disarmed"
 
 
 async def test_code_maitre_zha_relu_a_chaque_fois(hass, freezer, monkeypatch):
@@ -1221,6 +1246,7 @@ async def test_sos_apres_des_arrets_sans_code(hass, freezer, monkeypatch):
         panneau.trame("Arm_Day_Home_Only")
         await hass.async_block_till_done()
         assert machine.etat is Etat.NUIT
+        assert panneau.reel == "disarmed"  # pas seulement affiché ainsi
         panneau.trame("Disarm")
         await hass.async_block_till_done()
         assert machine.etat is Etat.ARRETEE

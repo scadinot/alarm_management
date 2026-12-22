@@ -6,6 +6,16 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.7] — 2026-12-22
+
+Corrections, dont un SOS qui pouvait être manqué. Les SMS OVH passent en 0.2.8.
+
+### Corrigé
+
+- **SOS suivant manqué** avec une télécommande d'alarme Zigbee : le panneau ZHA était désarmé pendant que ZHA annonçait encore son changement. ZHA n'annonçait alors plus le même changement la fois d'après, et un deuxième SOS pouvait passer inaperçu. Le journal pouvait aussi signaler à tort un code maître refusé.
+- L'attribut `dernier_declenchement` de l'alarme prenait la date de n'importe quelle alerte : marche refusée, pile faible, essai, acquittement, délai d'entrée. Il ne suit plus que les vrais déclenchements : intrusion, panique, incendie et fuite.
+- Une fonction que Home Assistant retire en 2027.8 n'est plus utilisée pour retrouver un appareil Zigbee. Les versions plus anciennes restent prises en charge.
+
 ## [0.2.6] — 2026-12-22
 
 SOS des télécommandes d'alarme Zigbee sans code à saisir. Les SMS OVH passent en 0.2.7.

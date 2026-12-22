@@ -17,7 +17,6 @@ from .centrale import Centrale
 from .entite import EntiteAlarme
 from .machine import Mode
 from .services import SOURCE_SERVICE, lever_refus
-from .stockage import Entree
 
 
 async def async_setup_entry(
@@ -56,13 +55,12 @@ class PanneauAlarme(EntiteAlarme, AlarmControlPanelEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         public = self._centrale.etat_public()
         noms = public["capteurs"]
-        declenchements: list[Entree] = self._centrale.journal.lire(types={"alerte"}, limite=1)
         return {
             "capteurs_ouverts": [noms[i] for i in public["capteurs_ouverts"]],
             "capteurs_exclus": [noms[i] for i in public["capteurs_exclus"]],
             "par": public["par"],
             "delai": public["delai_restant"],
-            "dernier_declenchement": declenchements[0].horodatage if declenchements else None,
+            "dernier_declenchement": self._centrale.dernier_declenchement(),
         }
 
     async def _armer(self, mode: Mode, code: str | None) -> None:

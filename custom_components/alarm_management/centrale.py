@@ -99,7 +99,7 @@ from .machine import (
     TypeCapteur,
 )
 from .sirene import DUREE_ESSAI, Sirenes
-from .stockage import Entree, EtatIllisible, Journal, Stockage
+from .stockage import TAILLE_MAX_JOURNAL, Entree, EtatIllisible, Journal, Stockage
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,6 +119,11 @@ J_CODE = "code"
 J_SIRENE = "sirene"
 J_MAINTENANCE = "maintenance"
 J_SYSTEME = "systeme"
+
+# Lignes du journal qui sont un déclenchement (les autres alertes n'en sont pas).
+MESSAGE_PANIQUE = "Panique"
+LIBELLES_DECLENCHEMENT = {"intrusion": "Déclenchement", "incendie": "Incendie", "fuite": "Fuite"}
+DEBUTS_DECLENCHEMENT = tuple(f"{libelle} : " for libelle in LIBELLES_DECLENCHEMENT.values())
 
 # Raisons de refus d'une commande (en plus de celles de la machine).
 REFUS_CODE_FAUX = "code_faux"
@@ -269,6 +274,22 @@ class Centrale:
     @property
     def journal(self) -> Journal:
         return self._journal
+
+    def dernier_declenchement(self) -> str | None:
+        """Heure du dernier déclenchement (panique, intrusion, incendie, fuite) encore
+        au journal. Ni un délai d'entrée, ni un refus, ni un essai n'en sont un.
+
+        La ligne de la machine se reconnaît à son texte (seul gardé au journal) et
+        à l'absence de clé, que portent celles des alertes."""
+        return next(
+            (
+                e.horodatage
+                for e in self._journal.lire(types={J_ALERTE}, limite=TAILLE_MAX_JOURNAL)
+                if e.alerte is None
+                and (e.message == MESSAGE_PANIQUE or e.message.startswith(DEBUTS_DECLENCHEMENT))
+            ),
+            None,
+        )
 
     # ------------------------------------------------------ démarrage, arrêt
 
@@ -943,12 +964,12 @@ class Centrale:
             case "disarmed":
                 return J_MODE, f"Arrêt par {d['par']}" if d.get("par") else "Arrêt"
             case "panic":
-                return J_ALERTE, "Panique"
+                return J_ALERTE, MESSAGE_PANIQUE
             case "pending":
                 return J_ALERTE, f"Intrusion : {self._nom(d['capteur'])}, délai d'entrée {d['delai']} s"
             case "triggered":
-                libelles = {"intrusion": "Déclenchement", "incendie": "Incendie", "fuite": "Fuite"}
-                return J_ALERTE, f"{libelles[d['categorie']]} : {self._nom(d['capteur'])}"
+                libelle = LIBELLES_DECLENCHEMENT[d["categorie"]]
+                return J_ALERTE, f"{libelle} : {self._nom(d['capteur'])}"
             case "rearmed":
                 return J_MODE, f"Fin de sirène, retour en marche {mode}"
             case "sensor_fault":

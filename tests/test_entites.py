@@ -12,6 +12,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.alarm_management.const import DOMAIN
+from custom_components.alarm_management.machine import Mode
 from test_centrale import (
     CODE_A,
     CODE_FAUX,
@@ -47,6 +48,49 @@ def entite(hass, entree, domaine: str, cle: str) -> str:
 async def appeler(hass, domaine, service, **donnees):
     await hass.services.async_call(domaine, service, donnees, blocking=True)
     await hass.async_block_till_done()
+
+
+async def test_dernier_declenchement_sans_les_autres_alertes(hass, freezer):
+    """Ni un délai d'entrée, ni une marche refusée, ni un acquittement n'en sont un."""
+    entree = await installer(
+        hass, personne("marie", "Marie", EMPREINTE_A), capteur("porte", PORTE)
+    )
+    services_sirene(hass)
+    await stabiliser(hass, freezer)
+    panneau = entite(hass, entree, "alarm_control_panel", "alarme")
+    centrale = entree.runtime_data
+
+    def dernier() -> str | None:
+        return hass.states.get(panneau).attributes["dernier_declenchement"]
+
+    # Porte ouverte puis arrêt à temps : le délai d'entrée n'a rien déclenché.
+    await appeler(hass, "alarm_control_panel", "alarm_arm_night", entity_id=panneau)
+    hass.states.async_set(PORTE, "on")
+    await hass.async_block_till_done()
+    assert hass.states.get(panneau).state == "pending"
+    assert dernier() is None
+    await appeler(hass, "alarm_control_panel", "alarm_disarm", entity_id=panneau, code=CODE_A)
+
+    async def refuser() -> None:
+        freezer.tick(3700)  # au-delà de l'anti-répétition des refus
+        assert not await centrale.async_armer(
+            Mode.NUIT, code=None, source="Porte-clés", distante=True
+        )
+        await hass.async_block_till_done()
+        assert "refusée (Porte-clés)" in centrale.journal.lire(types={"alerte"}, limite=1)[0].message
+
+    await refuser()
+    assert dernier() is None
+
+    await centrale.async_panique(par="Porte-clés")
+    await hass.async_block_till_done()
+    panique = dernier()
+    assert panique is not None
+    freezer.tick(5)
+    await appeler(hass, "alarm_control_panel", "alarm_disarm", entity_id=panneau, code=CODE_A)
+    assert dernier() == panique
+    await refuser()
+    assert dernier() == panique
 
 
 async def test_panneau_etats_suivent_la_machine(hass, freezer):
