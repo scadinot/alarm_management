@@ -6,7 +6,7 @@
 
 Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la **centrale d'alarme** de la maison : modes **Absent**, **Nuit** et **Vacances**, délais de sortie et d'entrée, capteurs typés (ouvertures, mouvement, sabotage, fumée, fuite), codes par personne avec code sous contrainte, clavier et télécommandes Zigbee, sirène, journal et panneau latéral. L'état de l'alarme survit aux redémarrages.
 
-> **Version 0.2.5 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.6**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
+> **Version 0.2.6 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.7**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
 
 ## Table des matières
 
@@ -141,7 +141,7 @@ Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 
 | Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
 | Numéro de téléphone | Enregistré au format `0033…` : numéro appelé par les alertes vocales, et numéro reconnu à l'appel entrant. |
 | Rang dans la cascade d'appels | **0 = hors cascade** (défaut : une personne n'entre dans la cascade que si on l'y met) ; 1 est prévenu en premier. Plusieurs personnes au même rang sont prévenues ensemble. |
-| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.6. |
+| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.7. |
 
 Deux personnes ne peuvent pas avoir le même code, ni un code égal au code maître d'un clavier.
 
@@ -194,7 +194,7 @@ Une télécommande se **reconfigure** (source, boutons, arrêt autorisé, pile) 
 | Désarmer | `arm:Disarm` | Arrêt, si « Arrêt autorisé » est coché |
 | SOS | `panic` | Panique |
 
-Pour le **SOS**, saisissez aussi le **Code maître ZHA** (celui des options d'alarme de ZHA, pas celui d'une personne). ZHA ne publie pas d'événement pour ce bouton : il met en « déclenchée » le panneau d'alarme qu'il a créé pour l'appareil, et la centrale suit ce panneau. Elle le remet ensuite à « désarmée » avec ce code, sinon il resterait déclenché et cacherait les SOS suivants. ZHA republie cette commande, code maître compris, dans `zha_event` : excluez cet événement de l'historique (voir [Confidentialité des codes](#confidentialité-des-codes)). Ce panneau ZHA reste donc « désarmée » même quand la maison est en marche ; vous pouvez le masquer, mais **ne le désactivez pas**. Les commandes données à ce panneau depuis Home Assistant n'arrêtent pas la centrale. Après l'appairage d'une nouvelle télécommande, ajoutez-la ici (ou rechargez l'intégration) pour que son panneau soit suivi.
+Le **SOS** ne demande aucun réglage. ZHA ne publie pas d'événement pour ce bouton : il met en « déclenchée » le panneau d'alarme qu'il a créé pour l'appareil, et la centrale suit ce panneau. Elle le remet ensuite à « désarmée », sinon il resterait déclenché et cacherait les SOS suivants. Il lui faut pour cela le **code maître de ZHA** (celui de ses options d'alarme, pas celui d'une personne), qu'elle **lit elle-même dans les réglages de ZHA**. Laissez donc le champ **Code maître ZHA** vide ; il ne sert que de secours, si une mise à jour de ZHA rendait ce réglage illisible : le journal demande alors de le saisir. Un code enregistré dans ZHA prime toujours sur le code saisi. ZHA republie cette commande, code maître compris, dans `zha_event` : excluez cet événement de l'historique (voir [Confidentialité des codes](#confidentialité-des-codes)). Ce panneau ZHA reste donc « désarmée » même quand la maison est en marche ; vous pouvez le masquer, mais **ne le désactivez pas**. Les commandes données à ce panneau depuis Home Assistant n'arrêtent pas la centrale. Après l'appairage d'une nouvelle télécommande, ajoutez-la ici (ou rechargez l'intégration) pour que son panneau soit suivi.
 
 ### Sous-entrée Clavier
 
@@ -554,11 +554,11 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 - **Code dans une action ou le panneau** : le code passé à `alarm_management.arm` / `disarm` / `acknowledge` (et aux actions du panneau d'alarme) circule dans l'événement `call_service` et dans les traces d'automatisation, comme pour le panneau d'alarme natif de Home Assistant. Si vous le souhaitez, excluez aussi `call_service` du recorder, et **ne mettez jamais de code en clair dans une automatisation**.
 - **Journal de débogage** : si vous activez le niveau `debug` pour `homeassistant.components.websocket_api`, Home Assistant écrit chaque message reçu en entier dans son journal, **code du panneau compris**. Ne laissez pas ce niveau actif.
 - **Appels de service `notify`** : les notifications d'alerte, y compris celles d'une contrainte vers les autres personnes, passent par des appels de service que Home Assistant trace lui-même (événement `call_service`, enregistreur). Ils ne se voient ni dans le journal d'activité ni dans le panneau, mais un administrateur peut les retrouver. Voir [Contrainte et invisibilité](#contrainte-et-invisibilité).
-- Le **code maître ZHA** d'un clavier est conservé en clair dans l'entrée (c'est celui de ZHA, pas un code de personne).
+- Le **code maître ZHA** d'un clavier, ou celui saisi en secours pour une télécommande, est conservé en clair dans l'entrée (c'est celui de ZHA, pas un code de personne).
 
 ## Limites connues
 
-- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.6 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
+- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.7 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
 - **Un seul appel à la fois** (ligne OVH Découverte) : un appel entrant pendant un appel d'alerte trouve la ligne occupée, et les appels d'alerte attendent la fin d'un appel entrant.
 - Le menu entrant est en **lecture seule** : pas de marche, d'arrêt ni d'acquittement par téléphone avant le lot 3.
 - Les **notifications critiques** ne sonnent en mode silencieux que si l'iPhone l'autorise pour l'application Companion.
@@ -593,7 +593,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Feuille de route
 
-Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.6), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
+Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.7), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
 
 ## Changelog
 

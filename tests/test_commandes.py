@@ -1082,13 +1082,26 @@ async def test_trame_ancien_zha(hass, freezer):
     assert entree.runtime_data.machine.mode is Mode.ABSENT
 
 
+def options_zha(code: str) -> dict:
+    """Options de l'entrée ZHA quand son code maître a été changé."""
+    return {"custom_configuration": {"zha_alarm_options": {"alarm_master_code": code}}}
+
+
+# Réglages de ZHA rangés autrement qu'en 2026.12 : le code n'est pas lisible.
+OPTIONS_ZHA_ILLISIBLES = {"custom_configuration": {"zha_alarm_options": "autre format"}}
+
+
 class PanneauZha:
     """Panneau ZHA d'une télécommande, avec les règles de ZHA 2.5.2 : un arrêt sans
     code maître est compté s'il est en marche, et le 3e le met en « déclenchée »."""
 
-    def __init__(self, hass, etat: str = "disarmed") -> None:
-        self.hass, self.essais, self.appels = hass, 0, []
-        entree_zha = MockConfigEntry(domain="zha")
+    def __init__(
+        self, hass, etat: str = "disarmed", *, options: dict | None = None, maitre: str = MAITRE
+    ) -> None:
+        self.hass, self.essais, self.appels, self.maitre = hass, 0, [], maitre
+        self.entree_zha = entree_zha = MockConfigEntry(
+            domain="zha", options=options_zha(maitre) if options is None else options
+        )
         entree_zha.add_to_hass(hass)
         appareil = dr.async_get(hass).async_get_or_create(
             config_entry_id=entree_zha.entry_id,
@@ -1118,7 +1131,7 @@ class PanneauZha:
         if description != "Disarm":
             self.etat("armed_away" if description == "Arm_All_Zones" else "armed_home")
             return
-        if code == MAITRE or self.hass.states.get(self.entite).state == "disarmed":
+        if code == self.maitre or self.hass.states.get(self.entite).state == "disarmed":
             self.essais = 0
             self.etat("disarmed")
             return
@@ -1152,10 +1165,23 @@ def paniques(entree, monkeypatch) -> list[str]:
     return appels
 
 
-async def test_sos_vu_par_le_panneau_zha(hass, freezer, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    ("options", "maitre", "saisi"),
+    [
+        (options_zha(MAITRE), MAITRE, ""),  # lu dans ZHA
+        ({}, "1234", ""),  # jamais changé : ZHA n'enregistre pas sa valeur d'usine
+        ({"custom_configuration": {"zha_options": {}}}, "1234", ""),
+        (options_zha(MAITRE), MAITRE, "9999"),  # le code enregistré dans ZHA prime sur le code saisi
+        (OPTIONS_ZHA_ILLISIBLES, MAITRE, MAITRE),  # secours : code saisi
+        ({}, MAITRE, MAITRE),
+    ],
+)
+async def test_sos_vu_par_le_panneau_zha(
+    hass, freezer, monkeypatch, caplog, options, maitre, saisi
+):
     """Chaque SOS compte : le panneau ZHA est remis à « désarmée » après chacun."""
-    panneau = PanneauZha(hass)
-    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
+    panneau = PanneauZha(hass, options=options, maitre=maitre)
+    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=saisi))
     appels = paniques(entree, monkeypatch)
     for _ in range(2):
         panneau.sos()
@@ -1163,17 +1189,31 @@ async def test_sos_vu_par_le_panneau_zha(hass, freezer, monkeypatch, caplog):
         assert hass.states.get(panneau.entite).state == "disarmed"
         freezer.tick(10)
     assert appels == ["Porte-clés Zigbee"] * 2
-    assert panneau.appels == [{"entity_id": [panneau.entite], "code": MAITRE}] * 2 or (
-        panneau.appels == [{"entity_id": panneau.entite, "code": MAITRE}] * 2
+    assert [a["code"] for a in panneau.appels] == [maitre] * 2
+    assert not any(maitre in m for m in messages(entree))
+    assert not any(
+        maitre in e.getMessage() for e in caplog.records if "alarm_management" in e.name
     )
-    assert not any(MAITRE in m for m in messages(entree))
+
+
+async def test_code_maitre_zha_relu_a_chaque_fois(hass, freezer, monkeypatch):
+    """Changé dans ZHA après le démarrage : le nouveau code sert aussitôt."""
+    panneau = PanneauZha(hass)
+    entree = await installer(hass, porte_cles_alarme())
+    appels = paniques(entree, monkeypatch)
+    panneau.maitre = "8642"
+    hass.config_entries.async_update_entry(panneau.entree_zha, options=options_zha("8642"))
+    panneau.sos()
+    await hass.async_block_till_done()
+    assert appels == ["Porte-clés Zigbee"]
+    assert hass.states.get(panneau.entite).state == "disarmed"
 
 
 async def test_sos_apres_des_arrets_sans_code(hass, freezer, monkeypatch):
     """Marches et arrêts répétés : ni faux SOS, ni panneau ZHA bloqué."""
     panneau = PanneauZha(hass)
     entree = await installer(
-        hass, porte_cles_alarme(code_maitre_zha=MAITRE, arret_autorise=True)
+        hass, porte_cles_alarme(arret_autorise=True)
     )
     appels = paniques(entree, monkeypatch)
     machine = entree.runtime_data.machine
@@ -1190,9 +1230,18 @@ async def test_sos_apres_des_arrets_sans_code(hass, freezer, monkeypatch):
     assert appels == ["Porte-clés Zigbee"]
 
 
-async def test_sos_sans_code_maitre(hass, freezer, monkeypatch):
-    """Sans code maître : le 3e arrêt déclenche ZHA (pas un SOS), et c'est signalé."""
-    panneau = PanneauZha(hass)
+@pytest.mark.parametrize(
+    "options",
+    [
+        OPTIONS_ZHA_ILLISIBLES,
+        {"custom_configuration": ["autre format"]},
+        options_zha(""),
+        options_zha(None),
+    ],
+)
+async def test_sos_sans_code_maitre(hass, freezer, monkeypatch, options):
+    """Code maître illisible : le 3e arrêt déclenche ZHA (pas un SOS), et c'est signalé."""
+    panneau = PanneauZha(hass, options=options)
     entree = await installer(hass, porte_cles_alarme(arret_autorise=True))
     appels = paniques(entree, monkeypatch)
     panneau.trame("Arm_All_Zones")
@@ -1207,7 +1256,7 @@ async def test_sos_sans_code_maitre(hass, freezer, monkeypatch):
 async def test_panneau_retrouve_declenche_pas_un_sos(hass, freezer):
     """Déjà déclenché au démarrage : remis en état, sans panique."""
     panneau = PanneauZha(hass, "triggered")
-    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
+    entree = await installer(hass, porte_cles_alarme())
     assert entree.runtime_data.machine.etat is Etat.ARRETEE
     assert hass.states.get(panneau.entite).state == "disarmed"
 
@@ -1216,7 +1265,7 @@ async def test_panneau_retrouve_declenche_pas_un_sos(hass, freezer):
 async def test_sos_d_une_telecommande_devenue_indisponible(hass, freezer, monkeypatch, depart):
     """ZHA la dit indisponible après 6 h de silence : son SOS doit passer quand même."""
     panneau = PanneauZha(hass, depart)
-    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
+    entree = await installer(hass, porte_cles_alarme())
     appels = paniques(entree, monkeypatch)
     panneau.etat("unavailable")
     await hass.async_block_till_done()
@@ -1230,7 +1279,7 @@ async def test_sos_d_une_telecommande_devenue_indisponible(hass, freezer, monkey
 @pytest.mark.parametrize("depart", ["triggered", "unavailable"])
 async def test_retour_d_un_panneau_reste_declenche_pas_un_sos(hass, freezer, monkeypatch, depart):
     """Sans code maître, un panneau laissé déclenché peut revenir tel quel."""
-    panneau = PanneauZha(hass, depart)
+    panneau = PanneauZha(hass, depart, options=OPTIONS_ZHA_ILLISIBLES)
     entree = await installer(hass, porte_cles_alarme())
     appels = paniques(entree, monkeypatch)
     for etat in ("unavailable", "triggered"):
@@ -1239,20 +1288,22 @@ async def test_retour_d_un_panneau_reste_declenche_pas_un_sos(hass, freezer, mon
     assert appels == []
 
 
-async def test_sos_code_maitre_faux_signale(hass, freezer):
-    panneau = PanneauZha(hass)
-    entree = await installer(hass, porte_cles_alarme(code_maitre_zha="9999"))
+@pytest.mark.parametrize("saisi", ["", "9999"])
+async def test_sos_code_maitre_faux_signale(hass, freezer, saisi):
+    """Ni le code d'usine supposé, ni le code saisi ne conviennent à ZHA."""
+    panneau = PanneauZha(hass, options={})
+    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=saisi))
     panneau.sos()
     await hass.async_block_till_done()
     assert entree.runtime_data.machine.etat is Etat.DECLENCHEE
     assert len(panneau.appels) == 1  # pas de boucle
-    assert any("vérifier le code maître ZHA" in m for m in messages(entree))
+    assert any("code maître ZHA refusé" in m for m in messages(entree))
 
 
 async def test_sos_evenement_et_panneau_une_seule_panique(hass, freezer, monkeypatch):
     """Ancien ZHA : l'événement ``panic`` puis le panneau, pour un seul appui."""
     panneau = PanneauZha(hass)
-    entree = await installer(hass, porte_cles_alarme(code_maitre_zha=MAITRE))
+    entree = await installer(hass, porte_cles_alarme())
     appels = paniques(entree, monkeypatch)
     await zha(hass, IEEE_TELECOMMANDE, "panic")
     panneau.sos()

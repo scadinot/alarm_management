@@ -6,6 +6,15 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.6] — 2026-12-22
+
+SOS des télécommandes d'alarme Zigbee sans code à saisir. Les SMS OVH passent en 0.2.7.
+
+### Modifié
+
+- **Code maître de ZHA lu automatiquement** pour une télécommande d'alarme Zigbee : la centrale le prend dans les réglages de ZHA à chaque remise en état du panneau ZHA, sans l'enregistrer ni l'afficher. Un code changé dans ZHA est pris en compte aussitôt. Le champ **Code maître ZHA** de la télécommande reste facultatif, en secours si ce réglage devenait illisible. Le clavier Zigbee n'est pas concerné : son code maître se saisit toujours.
+- Les SMS OVH passent de la 0.2.6 à la 0.2.7.
+
 ## [0.2.5] — 2026-12-21
 
 Télécommandes d'alarme Zigbee. Les SMS OVH passent en 0.2.6.
