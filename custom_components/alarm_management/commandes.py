@@ -551,6 +551,10 @@ class Commandes:
         self._lancer(partial(self._async_desarmer_panneau, panneau, maitre, nom), nom)
 
     async def _async_desarmer_panneau(self, panneau: str, maitre: str, nom: str) -> None:
+        # La tâche démarre pendant que ZHA annonce le changement, qu'il ne retient
+        # qu'ensuite. Désarmé sans attendre, il garderait « déclenchée » pour dernier
+        # état annoncé, et n'annoncerait pas le SOS suivant.
+        await asyncio.sleep(0)
         try:
             async with asyncio.timeout(DELAI_RENVOI):
                 await self._hass.services.async_call(

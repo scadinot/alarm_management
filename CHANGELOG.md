@@ -8,6 +8,7 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ### Corrigé
 
+- **SOS suivant manqué** avec une télécommande d'alarme Zigbee : le panneau ZHA était désarmé pendant que ZHA annonçait encore son changement. ZHA n'annonçait alors plus le même changement la fois d'après, et un deuxième SOS pouvait passer inaperçu. Le journal pouvait aussi signaler à tort un code maître refusé.
 - L'attribut `dernier_declenchement` de l'alarme prenait la date de n'importe quelle alerte : marche refusée, pile faible, essai, acquittement, délai d'entrée. Il ne suit plus que les vrais déclenchements : intrusion, panique, incendie et fuite.
 - Une fonction que Home Assistant retire en 2027.8 n'est plus utilisée pour retrouver un appareil Zigbee. Les versions plus anciennes restent prises en charge.
 
