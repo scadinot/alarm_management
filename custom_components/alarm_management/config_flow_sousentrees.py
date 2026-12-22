@@ -386,26 +386,33 @@ def _nom_affiche(hass: HomeAssistant, entite: str) -> str:
     return entite
 
 
+def appareils_zigbee(hass: HomeAssistant, ieee: str) -> list[str]:
+    """Identifiants des appareils Zigbee d'adresse ``ieee``."""
+    registre = dr.async_get(hass)
+    connexions = {(dr.CONNECTION_ZIGBEE, ieee)}
+    if hasattr(registre, "async_get_devices"):
+        return [appareil.id for appareil in registre.async_get_devices(connections=connexions)]
+    # Home Assistant plus ancien : cette fonction-là disparaît en 2027.8.
+    appareil = registre.async_get_device(connections=connexions)
+    return [appareil.id] if appareil is not None else []
+
+
 def pile_de_l_appareil(
     hass: HomeAssistant, *, entite: str | None = None, ieee: str | None = None
 ) -> str | None:
     """Entité ``sensor`` de pile de l'appareil de ``entite``, sinon de l'appareil ZHA ``ieee``."""
     registre = er.async_get(hass)
-    id_appareil = None
-    if entite is not None and (inscrite := registre.async_get(entite)):
-        id_appareil = inscrite.device_id
-    if id_appareil is None and ieee is not None:
-        appareil = dr.async_get(hass).async_get_device(
-            connections={(dr.CONNECTION_ZIGBEE, ieee)}
-        )
-        id_appareil = appareil.id if appareil else None
-    if id_appareil is None:
-        return None
-    for voisine in er.async_entries_for_device(registre, id_appareil):
-        if voisine.domain == "sensor" and (
-            voisine.device_class or voisine.original_device_class
-        ) == SensorDeviceClass.BATTERY:
-            return voisine.entity_id
+    appareils: list[str] = []
+    if entite is not None and (inscrite := registre.async_get(entite)) and inscrite.device_id:
+        appareils = [inscrite.device_id]
+    elif ieee is not None:
+        appareils = appareils_zigbee(hass, ieee)
+    for id_appareil in appareils:
+        for voisine in er.async_entries_for_device(registre, id_appareil):
+            if voisine.domain == "sensor" and (
+                voisine.device_class or voisine.original_device_class
+            ) == SensorDeviceClass.BATTERY:
+                return voisine.entity_id
     return None
 
 

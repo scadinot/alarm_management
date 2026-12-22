@@ -1196,6 +1196,22 @@ async def test_sos_vu_par_le_panneau_zha(
     )
 
 
+@pytest.mark.parametrize("ancien_ha", [False, True])
+async def test_panneau_zha_trouve_sans_fonction_depreciee(hass, monkeypatch, ancien_ha):
+    """``async_get_device`` disparaît en 2027.8 ; un Home Assistant plus ancien n'a qu'elle."""
+    panneau = PanneauZha(hass)
+    if ancien_ha:
+        monkeypatch.delattr(dr.DeviceRegistry, "async_get_devices")
+    else:
+        monkeypatch.delattr(dr.DeviceRegistry, "async_get_device")
+    entree = await installer(hass, porte_cles_alarme())
+    appels = paniques(entree, monkeypatch)
+    panneau.sos()
+    await hass.async_block_till_done()
+    assert appels == ["Porte-clés Zigbee"]
+    assert hass.states.get(panneau.entite).state == "disarmed"
+
+
 async def test_code_maitre_zha_relu_a_chaque_fois(hass, freezer, monkeypatch):
     """Changé dans ZHA après le démarrage : le nouveau code sert aussitôt."""
     panneau = PanneauZha(hass)

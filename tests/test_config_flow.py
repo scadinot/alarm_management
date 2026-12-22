@@ -8,6 +8,7 @@ from types import MappingProxyType
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.data_entry_flow import FlowResultType, section
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.alarm_management.codes import verifier
@@ -839,9 +840,12 @@ async def test_telecommande_pile_proposee_a_la_creation(hass, entree):
     assert t.data["entite_pile"] == pile
 
 
-async def test_telecommande_zha_pile_proposee_par_ieee(hass, entree):
+@pytest.mark.parametrize("absente", ["async_get_device", "async_get_devices"])
+async def test_telecommande_zha_pile_proposee_par_ieee(hass, entree, monkeypatch, absente):
+    """Avec ou sans la fonction que Home Assistant retire en 2027.8."""
     entree.add_to_hass(hass)
     pile = _telecommande_avec_pile(hass, ieee="00:15:8d:00:01:a2:b3:c4")
+    monkeypatch.delattr(dr.DeviceRegistry, absente)
     await _sous_entree(
         hass, entree, "telecommande",
         {"nom": "T", "source": "zha", "ieee": "00158D0001A2B3C4", "actions": {}},

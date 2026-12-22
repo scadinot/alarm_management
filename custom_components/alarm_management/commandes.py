@@ -53,13 +53,13 @@ from homeassistant.core import (
     HomeAssistant,
     callback,
 )
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from .capteurs import horodatage_event, impulsion
 from .codes import SOURCE_CLAVIER
-from .config_flow_sousentrees import normaliser_ieee
+from .config_flow_sousentrees import appareils_zigbee, normaliser_ieee
 from .const import (
     ACTION_ARMED_AWAY,
     ACTION_ARMED_NIGHT,
@@ -433,17 +433,15 @@ class Commandes:
 
     def _suivre_panneaux(self) -> None:
         """Suit le panneau ZHA de chaque télécommande ZHA qui en a un."""
-        appareils, entites = dr.async_get(self._hass), er.async_get(self._hass)
+        entites = er.async_get(self._hass)
         for telecommande in self._telecommandes:
             ieee = telecommande.data.get(CONF_IEEE)
             if telecommande.data.get(CONF_SOURCE) != SOURCE_ZHA or not ieee:
                 continue
-            appareil = appareils.async_get_device(connections={(dr.CONNECTION_ZIGBEE, ieee)})
-            if appareil is None:
-                continue
-            for entite in er.async_entries_for_device(entites, appareil.id):
-                if entite.domain == "alarm_control_panel" and entite.platform == "zha":
-                    self._panneaux[entite.entity_id] = ieee
+            for appareil in appareils_zigbee(self._hass, ieee):
+                for entite in er.async_entries_for_device(entites, appareil):
+                    if entite.domain == "alarm_control_panel" and entite.platform == "zha":
+                        self._panneaux[entite.entity_id] = ieee
         if not self._panneaux:
             return
         self._desabonnements.append(
