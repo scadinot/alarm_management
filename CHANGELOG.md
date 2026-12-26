@@ -6,6 +6,10 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.9] — 2026-12-26
+
+La suppression du code sous contrainte est confirmée. Les SMS OVH passent en 0.2.10.
+
 ### Modifié
 
 - **Suppression du code sous contrainte confirmée** : la fiche garde le même aspect après la suppression, qui semblait donc sans effet. La fin de la modification dit maintenant « Cette personne n'a plus de code sous contrainte », même s'il n'y en avait pas, pour ne rien révéler.
