@@ -173,6 +173,7 @@
           "data_description": {
             "code": "Un code est enregistré. Laisser vide pour le garder.",
             "contrainte": "Laisser vide pour garder le code sous contrainte actuel.",
+            "supprimer_contrainte": "Cocher pour le supprimer. La fiche garde ensuite le même aspect : elle ne dit jamais si un code sous contrainte existe.",
             "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
             "notify": "Par exemple notify.mobile_app_telephone.",
             "telephone": "Numéro français ou international, enregistré au format 0033….",
@@ -209,12 +210,14 @@
         "code_deja_utilise": "Ce code est déjà utilisé par une autre personne ou comme code maître d'un clavier.",
         "contrainte_egale_code": "Le code sous contrainte doit différer du code.",
         "contrainte_sans_code": "Un code sous contrainte demande un code.",
+        "contrainte_et_suppression": "Un nouveau code sous contrainte est saisi alors que sa suppression est cochée : décocher la case pour l'enregistrer, ou laisser ce champ vide pour supprimer.",
         "arret_sans_code": "Ce droit demande un code : en saisir un, ou décocher la case.",
         "telephone_invalide": "Numéro de téléphone non reconnu.",
         "nom_requis": "Saisir un nom."
       },
       "abort": {
-        "reconfigure_successful": "Modifications enregistrées."
+        "reconfigure_successful": "Modifications enregistrées.",
+        "contrainte_supprimee": "Modifications enregistrées. Cette personne n'a plus de code sous contrainte."
       }
     },
     "capteur": {

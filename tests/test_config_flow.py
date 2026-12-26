@@ -588,6 +588,72 @@ async def test_personne_fiche_ne_dit_rien_du_code_sous_contrainte(hass, entree):
     assert visible(sans) == visible(avec)
 
 
+async def test_personne_suppression_contrainte_confirmee(hass, entree):
+    """La fin de la modification dit qu'il n'y a plus de code sous contrainte.
+
+    Même message s'il n'y en avait pas : il ne révèle rien du passé."""
+    entree.add_to_hass(hass)
+    await _sous_entree(
+        hass, entree, "personne", {"nom": "A", "code": CODE_A, "contrainte": CONTRAINTE_A}
+    )
+    (a,) = _sous_entrees(entree, "personne")
+    saisie = {"nom": "A", "supprimer_contrainte": True}
+    _, premiere = await _reconfigurer(hass, entree, a, saisie)
+    assert premiere["type"] is FlowResultType.ABORT
+    assert premiere["reason"] == "contrainte_supprimee"
+    a = entree.subentries[a.subentry_id]
+    assert a.data["contrainte"] is None
+    assert verifier(CODE_A, a.data["code"])
+    _, seconde = await _reconfigurer(hass, entree, a, saisie)
+    assert seconde["type"] is FlowResultType.ABORT
+    assert seconde["reason"] == "contrainte_supprimee"
+    # Sans la case, message habituel.
+    _, result = await _reconfigurer(hass, entree, a, {"nom": "A"})
+    assert result["reason"] == "reconfigure_successful"
+
+
+async def test_personne_contrainte_saisie_et_supprimee_refusee(hass, entree):
+    """Nouveau code sous contrainte et suppression cochée : rien n'est jeté en silence."""
+    entree.add_to_hass(hass)
+    await _sous_entree(
+        hass, entree, "personne", {"nom": "A", "code": CODE_A, "contrainte": CONTRAINTE_A}
+    )
+    (a,) = _sous_entrees(entree, "personne")
+    avant = dict(a.data)
+    _, result = await _reconfigurer(
+        hass, entree, a, {"nom": "A", "contrainte": CODE_B, "supprimer_contrainte": True}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"contrainte": "contrainte_et_suppression"}
+    assert CODE_B not in json.dumps(result, default=str)
+    assert dict(entree.subentries[a.subentry_id].data) == avant
+    # La case décochée, le nouveau code est gardé.
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {"nom": "A", "contrainte": CODE_B, "supprimer_contrainte": False},
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert verifier(CODE_B, entree.subentries[a.subentry_id].data["contrainte"])
+
+
+def test_textes_suppression_contrainte():
+    from pathlib import Path
+
+    racine = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    for fichier, texte in (
+        ("strings.json", "no longer has a duress code"),
+        ("translations/en.json", "no longer has a duress code"),
+        ("translations/fr.json", "n'a plus de code sous contrainte"),
+    ):
+        personne = json.loads((racine / fichier).read_text(encoding="utf-8"))[
+            "config_subentries"
+        ]["personne"]
+        assert texte in personne["abort"]["contrainte_supprimee"], fichier
+        assert personne["error"]["contrainte_et_suppression"], fichier
+        aide = personne["step"]["reconfigure"]["data_description"]
+        assert aide["supprimer_contrainte"], fichier
+
+
 async def test_personne_droit_d_arret_refuse_sans_code(hass, entree):
     """La case cochée sans code est refusée, pas décochée en silence."""
     entree.add_to_hass(hass)

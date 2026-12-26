@@ -173,6 +173,7 @@
           "data_description": {
             "code": "A code is stored. Leave empty to keep it.",
             "contrainte": "Leave empty to keep the current duress code.",
+            "supprimer_contrainte": "Tick to remove it. The form looks the same afterwards: it never says whether a duress code exists.",
             "arret_permis": "Otherwise this person can only arm. Always off without a code.",
             "notify": "For example notify.mobile_app_phone.",
             "telephone": "French or international number, stored as 0033….",
@@ -209,12 +210,14 @@
         "code_deja_utilise": "This code is already used by someone else or as a keypad master code.",
         "contrainte_egale_code": "The duress code must differ from the code.",
         "contrainte_sans_code": "A duress code requires a code.",
+        "contrainte_et_suppression": "A new duress code is entered while its removal is ticked: untick the box to store it, or leave this field empty to remove it.",
         "arret_sans_code": "This right requires a code: enter one, or untick the box.",
         "telephone_invalide": "Unrecognised phone number.",
         "nom_requis": "Enter a name."
       },
       "abort": {
-        "reconfigure_successful": "Changes saved."
+        "reconfigure_successful": "Changes saved.",
+        "contrainte_supprimee": "Changes saved. This person no longer has a duress code."
       }
     },
     "capteur": {
