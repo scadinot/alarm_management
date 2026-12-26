@@ -543,6 +543,116 @@ async def test_personne_reconfigure_nouveau_code(hass, entree):
     assert verifier(CODE_A, personne_a.data["code"])
 
 
+async def test_personne_fiche_dit_si_un_code_existe(hass, entree):
+    """La page de modification diffère selon qu'un code est enregistré ou non."""
+    entree.add_to_hass(hass)
+    await _sous_entree(hass, entree, "personne", {"nom": "A", "code": CODE_A})
+    await _sous_entree(hass, entree, "personne", {"nom": "B"})
+    a, b = _sous_entrees(entree, "personne")
+    formulaire, _ = await _reconfigurer(hass, entree, a, {"nom": "A"})
+    assert formulaire["step_id"] == "reconfigure"
+    formulaire, result = await _reconfigurer(hass, entree, b, {"nom": "B", "code": CODE_B})
+    assert formulaire["step_id"] == "reconfigure_sans_code"
+    # Sans code, il n'y a pas de code sous contrainte à supprimer.
+    assert "supprimer_contrainte" not in _marqueurs(formulaire["data_schema"])
+    assert result["reason"] == "reconfigure_successful"
+    b = entree.subentries[b.subentry_id]
+    assert verifier(CODE_B, b.data["code"])
+    # Le code donné, la fiche le dit à l'ouverture suivante.
+    formulaire, _ = await _reconfigurer(hass, entree, b, {"nom": "B"})
+    assert formulaire["step_id"] == "reconfigure"
+
+
+async def test_personne_fiche_ne_dit_rien_du_code_sous_contrainte(hass, entree):
+    """Même page avec ou sans code sous contrainte : son existence reste cachée."""
+    import probatio
+    from homeassistant.helpers import config_validation as cv
+
+    entree.add_to_hass(hass)
+    await _sous_entree(hass, entree, "personne", {"nom": "A", "code": CODE_A})
+    (a,) = _sous_entrees(entree, "personne")
+    sans, result = await _reconfigurer(
+        hass, entree, a, {"nom": "A", "contrainte": CONTRAINTE_A}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    a = entree.subentries[a.subentry_id]
+    assert a.data["contrainte"]
+    avec, _ = await _reconfigurer(hass, entree, a, {"nom": "A"})
+
+    def visible(formulaire):
+        champs = probatio.to_field_list(
+            formulaire["data_schema"], custom_serializer=cv.custom_serializer
+        )
+        return formulaire["step_id"], formulaire["description_placeholders"], champs
+
+    assert visible(sans) == visible(avec)
+
+
+async def test_personne_droit_d_arret_refuse_sans_code(hass, entree):
+    """La case cochée sans code est refusée, pas décochée en silence."""
+    entree.add_to_hass(hass)
+    await _sous_entree(hass, entree, "personne", {"nom": "B", "telephone": "0612345678"})
+    (b,) = _sous_entrees(entree, "personne")
+    saisie = {"nom": "B", "arret_permis": True, "telephone": "0612345678"}
+    _, result = await _reconfigurer(hass, entree, b, saisie)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_sans_code"
+    assert result["errors"] == {"arret_permis": "arret_sans_code"}
+    # La case reste comme elle a été saisie.
+    assert _suggere(result["data_schema"], "arret_permis") is True
+    assert entree.subentries[b.subentry_id].data["arret_permis"] is False
+    # Un code refusé puis oublié à la validation suivante ne passe plus inaperçu.
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**saisie, "code": "12"}
+    )
+    assert result["errors"] == {"code": "code_invalide"}
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], saisie)
+    assert result["errors"] == {"arret_permis": "arret_sans_code"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**saisie, "code": CODE_B}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    b = entree.subentries[b.subentry_id]
+    assert b.data["arret_permis"] is True
+    assert verifier(CODE_B, b.data["code"])
+
+
+async def test_personne_sans_code_modifiable(hass, entree):
+    """Un contact sans code se modifie sans avoir à saisir un code."""
+    entree.add_to_hass(hass)
+    await _sous_entree(hass, entree, "personne", {"nom": "B"})
+    (b,) = _sous_entrees(entree, "personne")
+    _, result = await _reconfigurer(hass, entree, b, {"nom": "B", "rang": 2})
+    assert result["reason"] == "reconfigure_successful"
+    b = entree.subentries[b.subentry_id]
+    assert b.data["rang"] == 2
+    assert b.data["code"] is None
+    assert b.data["arret_permis"] is False
+
+
+def test_textes_presence_du_code():
+    from pathlib import Path
+
+    racine = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    for fichier, avec, sans in (
+        ("strings.json", "A code is stored.", "No code stored."),
+        ("translations/en.json", "A code is stored.", "No code stored."),
+        ("translations/fr.json", "Un code est enregistré.", "Aucun code enregistré."),
+    ):
+        personne = json.loads((racine / fichier).read_text(encoding="utf-8"))[
+            "config_subentries"
+        ]["personne"]
+        etapes = personne["step"]
+        assert etapes["reconfigure"]["data_description"]["code"].startswith(avec), fichier
+        page = etapes["reconfigure_sans_code"]
+        assert page["data_description"]["code"].startswith(sans), fichier
+        # Mêmes champs, sauf la suppression du code sous contrainte.
+        assert set(page["data"]) == set(etapes["reconfigure"]["data"]) - {
+            "supprimer_contrainte"
+        }, fichier
+        assert personne["error"]["arret_sans_code"], fichier
+
+
 async def test_personne_telephone_invalide(hass, entree):
     entree.add_to_hass(hass)
     result = await _sous_entree(

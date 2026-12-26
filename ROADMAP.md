@@ -16,13 +16,14 @@ Ce document recense les lots à venir. Le contenu détaillé de chacun est dans 
 | 0.2.5 | 2 — Alertes | télécommandes d'alarme Zigbee (ADEO ZB-Keyfob-D0000) reconnues par ZHA | **livré** |
 | 0.2.6 | 2 — Alertes | SOS des télécommandes d'alarme Zigbee sans code à saisir | **livré** |
 | 0.2.7 | 2 — Alertes | SOS suivant manqué avec une télécommande d'alarme Zigbee, date du dernier déclenchement | **livré** |
-| 0.2.8 | 2 — Alertes | SMS OVH : envoi, acquittement par réponse `OK <code>`, crédit restant, alerte de crédit bas | à venir |
+| 0.2.8 | 2 — Alertes | la fiche d'une personne dit si un code est enregistré, droit d'arrêt refusé sans code | **livré** |
+| 0.2.9 | 2 — Alertes | SMS OVH : envoi, acquittement par réponse `OK <code>`, crédit restant, alerte de crédit bas | à venir |
 | 0.3.0 | 3 — Téléphone entrant | menu vocal complet, marche, arrêt et acquittement par téléphone, commandes par SMS | à venir |
 | 0.4.0 | 4 — Compléments | caméras, éclairage, volets, annonces, carillon, `shutters_management`, essai mensuel | à venir |
 
 ## Statut actuel
 
-La version courante est **0.2.7**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
+La version courante est **0.2.8**. Voir le [README](README.md) pour ce qu'elle fait et le [CHANGELOG](CHANGELOG.md) pour l'historique.
 
 ## Avant la sortie du rodage (0.1.x)
 
@@ -40,7 +41,7 @@ Points relevés à la relecture de la 0.1.0, à faire avant de couper le mode ro
 - **Numéros `+33 (0)6…`** : la normalisation garde le `0` et produit un numéro faux ; le retirer ou refuser la saisie.
 - **`dernier_refus`** : la raison d'un refus est lue dans un attribut partagé de la centrale ; la renvoyer par la commande elle-même (les commandes du lot 2 et 3 seront concurrentes).
 
-## Lot 2 — Alertes (0.2.0 à 0.2.7 livrées, 0.2.8 à venir)
+## Lot 2 — Alertes (0.2.0 à 0.2.8 livrées, 0.2.9 à venir)
 
 **0.2.0 (2026-12-09)** : catégories d'alerte, cascade par rang (notification critique, puis appel), alerte de contrainte silencieuse, appels vocaux par ha-sip-ng, acquittement (touche 1, bouton, arrêt, action `acknowledge`), service de secours, webhook ha-sip-ng repris avec menu entrant en lecture seule (1 état, 5 informations, 0 raccrocher), surveillance de la chaîne, entités et panneau. Détail dans le [CHANGELOG](CHANGELOG.md).
 
@@ -58,7 +59,9 @@ Points relevés à la relecture de la 0.1.0, à faire avant de couper le mode ro
 
 **0.2.7 (2026-12-22)** : corrections. Un **deuxième SOS** d'une télécommande d'alarme Zigbee n'est plus manqué, et la date du dernier déclenchement ne suit plus que les vrais déclenchements.
 
-**0.2.8 (à venir)** : **SMS OVH**, quand le pack sera commandé et les clés créées.
+**0.2.8 (2026-12-26)** : la **fiche d'une personne** dit si un code est enregistré, sans le montrer, et refuse le droit d'arrêt sans code.
+
+**0.2.9 (à venir)** : **SMS OVH**, quand le pack sera commandé et les clés créées.
 
 - Envoi des SMS par la cascade (canal SMS d'une personne, catégories « notification + SMS ») et acquittement par réponse `OK <code>`.
 - **Crédit SMS restant** (entité) et alerte de crédit bas ; surveillance des réponses SMS dans la chaîne d'alerte.

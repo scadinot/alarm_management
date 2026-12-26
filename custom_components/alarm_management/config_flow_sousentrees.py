@@ -188,7 +188,20 @@ class PersonneFlow(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Modification ; un champ de code vide garde le code actuel."""
-        return await self._etape("reconfigure", user_input, self._get_reconfigure_subentry())
+        existante = self._get_reconfigure_subentry()
+        if existante.data[CONF_CODE] is None:
+            return await self.async_step_reconfigure_sans_code(user_input)
+        return await self._etape("reconfigure", user_input, existante)
+
+    async def async_step_reconfigure_sans_code(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Modification d'une personne sans code : page à part, dont les textes
+        le disent. Rien de tel pour le code sous contrainte : la fiche en
+        révélerait l'existence à qui force à l'ouvrir."""
+        return await self._etape(
+            "reconfigure_sans_code", user_input, self._get_reconfigure_subentry()
+        )
 
     async def _etape(
         self,
@@ -225,21 +238,22 @@ class PersonneFlow(ConfigSubentryFlow):
             suggestions = {}
         schema = self.add_suggested_values_to_schema(
             self._schema(
-                reconfiguration=existante is not None,
+                contrainte_supprimable=existante is not None
+                and existante.data[CONF_CODE] is not None,
                 arret_permis=existante.data[CONF_ARRET_PERMIS] if existante else True,
             ),
             suggestions,
         )
         return self.async_show_form(step_id=step_id, data_schema=schema, errors=erreurs)
 
-    def _schema(self, *, reconfiguration: bool, arret_permis: bool) -> vol.Schema:
+    def _schema(self, *, contrainte_supprimable: bool, arret_permis: bool) -> vol.Schema:
         services_notify = sorted(self.hass.services.async_services_for_domain("notify"))
         champs: dict[Any, Any] = {
             vol.Required(CHAMP_NOM): _TEXTE,
             vol.Optional(CONF_CODE): _SECRET,
             vol.Optional(CONF_CONTRAINTE): _SECRET,
         }
-        if reconfiguration:
+        if contrainte_supprimable:
             champs[vol.Optional(CHAMP_SUPPRIMER_CONTRAINTE, default=False)] = _BOOLEEN
         champs.update(
             {
@@ -299,6 +313,15 @@ class PersonneFlow(ConfigSubentryFlow):
             erreurs[CONF_CONTRAINTE] = "code_invalide"
         elif contrainte and not code and code_conserve is None:
             erreurs[CONF_CONTRAINTE] = "contrainte_sans_code"
+        # À l'ajout, la case est cochée d'office : un contact sans code la laisse
+        # ainsi sans rien demander. À la modification, elle a été cochée exprès.
+        if (
+            existante is not None
+            and saisie.get(CONF_ARRET_PERMIS)
+            and not code
+            and code_conserve is None
+        ):
+            erreurs[CONF_ARRET_PERMIS] = "arret_sans_code"
         # Un code maître ZHA (clavier, télécommande) est ignoré au clavier
         # (Ruling 23) : aucune personne ne peut l'avoir.
         maitres = {

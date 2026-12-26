@@ -6,6 +6,19 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [0.2.8] — 2026-12-26
+
+La fiche d'une personne dit si un code est enregistré. Les SMS OVH passent en 0.2.9.
+
+### Ajouté
+
+- **La fiche d'une personne dit si un code est enregistré** : « Un code est enregistré » ou « Aucun code enregistré » sous le champ Code, sans jamais montrer le code. Rien n'est dit du code sous contrainte, dont l'existence doit rester cachée.
+
+### Corrigé
+
+- À la modification d'une personne sans code, la case **Peut arrêter l'alarme** était décochée sans rien dire. Elle est maintenant refusée avec une explication. Un code refusé puis oublié à la validation suivante ne passe donc plus inaperçu.
+- Le texte d'aide du code sous contrainte affirmait que personne n'était prévenu, ce qui n'est plus vrai depuis la 0.2.0.
+
 ## [0.2.7] — 2026-12-22
 
 Corrections, dont un SOS qui pouvait être manqué. Les SMS OVH passent en 0.2.8.

@@ -148,7 +148,7 @@
           },
           "data_description": {
             "code": "4 to 12 digits. Leave empty for a contact to notify without any command right.",
-            "contrainte": "Optional. Disarms exactly like the normal code and only writes a hidden entry to the log. Nobody is alerted in 0.1.0: the silent alert to the other people comes with lot 2.",
+            "contrainte": "Optional. Disarms exactly like the normal code and silently alerts the other people.",
             "arret_permis": "Otherwise this person can only arm. Always off without a code.",
             "notify": "For example notify.mobile_app_phone.",
             "telephone": "French or international number, stored as 0033….",
@@ -171,9 +171,32 @@
             "canaux": "Alert channels"
           },
           "data_description": {
-            "code": "Leave empty to keep the current code.",
+            "code": "A code is stored. Leave empty to keep it.",
             "contrainte": "Leave empty to keep the current duress code.",
             "arret_permis": "Otherwise this person can only arm. Always off without a code.",
+            "notify": "For example notify.mobile_app_phone.",
+            "telephone": "French or international number, stored as 0033….",
+            "rang": "0 = outside the cascade; otherwise 1 is called first.",
+            "canaux": "How this person is alerted."
+          }
+        },
+        "reconfigure_sans_code": {
+          "title": "Person",
+          "data": {
+            "nom": "Name",
+            "code": "Code",
+            "contrainte": "Duress code",
+            "arret_permis": "May disarm",
+            "entite_personne": "Linked person",
+            "notify": "Notification service",
+            "telephone": "Phone number",
+            "rang": "Order in the call cascade",
+            "canaux": "Alert channels"
+          },
+          "data_description": {
+            "code": "No code stored. 4 to 12 digits; leave empty for a contact to notify without any command right.",
+            "contrainte": "Optional; also requires a code. Disarms exactly like the normal code and silently alerts the other people.",
+            "arret_permis": "Otherwise this person can only arm. Requires a code.",
             "notify": "For example notify.mobile_app_phone.",
             "telephone": "French or international number, stored as 0033….",
             "rang": "0 = outside the cascade; otherwise 1 is called first.",
@@ -186,6 +209,7 @@
         "code_deja_utilise": "This code is already used by someone else or as a keypad master code.",
         "contrainte_egale_code": "The duress code must differ from the code.",
         "contrainte_sans_code": "A duress code requires a code.",
+        "arret_sans_code": "This right requires a code: enter one, or untick the box.",
         "telephone_invalide": "Unrecognised phone number.",
         "nom_requis": "Enter a name."
       },

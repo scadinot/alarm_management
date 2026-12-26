@@ -148,7 +148,7 @@
           },
           "data_description": {
             "code": "4 à 12 chiffres. Laisser vide pour un contact à prévenir, sans droit de commande.",
-            "contrainte": "Facultatif. Arrête exactement comme le code normal et n'inscrit qu'une entrée masquée au journal. Personne n'est prévenu en 0.1.0 : l'alerte discrète aux autres personnes arrive avec le lot 2.",
+            "contrainte": "Facultatif. Arrête exactement comme le code normal et prévient en silence les autres personnes.",
             "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
             "notify": "Par exemple notify.mobile_app_telephone.",
             "telephone": "Numéro français ou international, enregistré au format 0033….",
@@ -171,9 +171,32 @@
             "canaux": "Canaux d'alerte"
           },
           "data_description": {
-            "code": "Laisser vide pour garder le code actuel.",
+            "code": "Un code est enregistré. Laisser vide pour le garder.",
             "contrainte": "Laisser vide pour garder le code sous contrainte actuel.",
             "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
+            "notify": "Par exemple notify.mobile_app_telephone.",
+            "telephone": "Numéro français ou international, enregistré au format 0033….",
+            "rang": "0 = hors cascade ; sinon 1 est appelé en premier.",
+            "canaux": "Comment cette personne est alertée."
+          }
+        },
+        "reconfigure_sans_code": {
+          "title": "Personne",
+          "data": {
+            "nom": "Nom",
+            "code": "Code",
+            "contrainte": "Code sous contrainte",
+            "arret_permis": "Peut arrêter l'alarme",
+            "entite_personne": "Personne liée",
+            "notify": "Service de notification",
+            "telephone": "Numéro de téléphone",
+            "rang": "Rang dans la cascade d'appels",
+            "canaux": "Canaux d'alerte"
+          },
+          "data_description": {
+            "code": "Aucun code enregistré. 4 à 12 chiffres ; laisser vide pour un contact à prévenir, sans droit de commande.",
+            "contrainte": "Facultatif ; demande aussi un code. Arrête exactement comme le code normal et prévient en silence les autres personnes.",
+            "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Demande un code.",
             "notify": "Par exemple notify.mobile_app_telephone.",
             "telephone": "Numéro français ou international, enregistré au format 0033….",
             "rang": "0 = hors cascade ; sinon 1 est appelé en premier.",
@@ -186,6 +209,7 @@
         "code_deja_utilise": "Ce code est déjà utilisé par une autre personne ou comme code maître d'un clavier.",
         "contrainte_egale_code": "Le code sous contrainte doit différer du code.",
         "contrainte_sans_code": "Un code sous contrainte demande un code.",
+        "arret_sans_code": "Ce droit demande un code : en saisir un, ou décocher la case.",
         "telephone_invalide": "Numéro de téléphone non reconnu.",
         "nom_requis": "Saisir un nom."
       },
