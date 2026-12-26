@@ -216,9 +216,15 @@ class PersonneFlow(ConfigSubentryFlow):
                 titre = saisie[CHAMP_NOM].strip()
                 if existante is None:
                     return self.async_create_entry(title=titre, data=donnees)
-                return self.async_update_and_abort(
+                fin = self.async_update_and_abort(
                     self._get_entry(), existante, title=titre, data=donnees
                 )
+                if saisie.get(CHAMP_SUPPRIMER_CONTRAINTE):
+                    # La fiche garde ensuite le même aspect : sans ce message, la
+                    # suppression semble sans effet. Même message s'il n'y avait
+                    # rien à supprimer, pour ne pas le révéler.
+                    return self.async_abort(reason="contrainte_supprimee")
+                return fin
             # Jamais de code renvoyé dans le formulaire réaffiché.
             suggestions = {
                 cle: valeur for cle, valeur in saisie.items() if cle not in _CHAMPS_CODE
@@ -300,7 +306,8 @@ class PersonneFlow(ConfigSubentryFlow):
         code = _texte(saisie.get(CONF_CODE))
         contrainte = _texte(saisie.get(CONF_CONTRAINTE))
         supprimer = bool(saisie.get(CHAMP_SUPPRIMER_CONTRAINTE, False))
-        if supprimer:
+        if supprimer and contrainte:
+            erreurs[CONF_CONTRAINTE] = "contrainte_et_suppression"
             contrainte = None
         code_conserve = existante.data[CONF_CODE] if existante else None
         contrainte_conservee = (

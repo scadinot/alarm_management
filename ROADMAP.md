@@ -37,7 +37,6 @@ Points relevés à la relecture de la 0.1.0, à faire avant de couper le mode ro
 
 ## Avant le lot 2
 
-- **Contrainte saisie avec « supprimer la contrainte » coché** : la nouvelle contrainte est jetée sans rien dire ; lever une erreur à la place.
 - **Numéros `+33 (0)6…`** : la normalisation garde le `0` et produit un numéro faux ; le retirer ou refuser la saisie.
 - **`dernier_refus`** : la raison d'un refus est lue dans un attribut partagé de la centrale ; la renvoyer par la commande elle-même (les commandes du lot 2 et 3 seront concurrentes).
 
