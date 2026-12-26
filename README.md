@@ -134,9 +134,9 @@ Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 
 | Champ | Rôle |
 |---|---|
 | Nom | Titre de la sous-entrée, auteur affiché des commandes. |
-| Code | 4 à 12 chiffres. **Vide : contact à prévenir, sans droit de commande** (il peut entrer dans la cascade d'alertes). Jamais ré-affiché ; à la modification, un champ vide garde le code actuel. |
+| Code | 4 à 12 chiffres. **Vide : contact à prévenir, sans droit de commande** (il peut entrer dans la cascade d'alertes). Jamais ré-affiché ; à la modification, la fiche dit seulement si un code est enregistré, et un champ vide le garde. |
 | Code sous contrainte | Facultatif, doit différer du code. Voir [Code sous contrainte](#code-sous-contrainte). Case « Supprimer le code sous contrainte » à la modification. |
-| Peut arrêter l'alarme | Sinon la personne peut seulement mettre en marche. Toujours désactivé sans code. |
+| Peut arrêter l'alarme | Sinon la personne peut seulement mettre en marche. Demande un code : sans lui, la case est ignorée à l'ajout et refusée à la modification. |
 | Personne liée | Entité `person.*` : sert à la mise en marche automatique (départ de tous, heure de nuit). |
 | Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
 | Numéro de téléphone | Enregistré au format `0033…` : numéro appelé par les alertes vocales, et numéro reconnu à l'appel entrant. |
