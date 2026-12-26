@@ -172,8 +172,31 @@
           },
           "data_description": {
             "code": "Un code est enregistré. Laisser vide pour le garder.",
-            "contrainte": "Laisser vide pour garder le code sous contrainte actuel.",
-            "supprimer_contrainte": "Cocher pour le supprimer. La fiche garde ensuite le même aspect : elle ne dit jamais si un code sous contrainte existe.",
+            "contrainte": "Un code sous contrainte est enregistré. Laisser vide pour le garder.",
+            "supprimer_contrainte": "Cocher pour le supprimer.",
+            "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
+            "notify": "Par exemple notify.mobile_app_telephone.",
+            "telephone": "Numéro français ou international, enregistré au format 0033….",
+            "rang": "0 = hors cascade ; sinon 1 est appelé en premier.",
+            "canaux": "Comment cette personne est alertée."
+          }
+        },
+        "reconfigure_sans_contrainte": {
+          "title": "Personne",
+          "data": {
+            "nom": "Nom",
+            "code": "Code",
+            "contrainte": "Code sous contrainte",
+            "arret_permis": "Peut arrêter l'alarme",
+            "entite_personne": "Personne liée",
+            "notify": "Service de notification",
+            "telephone": "Numéro de téléphone",
+            "rang": "Rang dans la cascade d'appels",
+            "canaux": "Canaux d'alerte"
+          },
+          "data_description": {
+            "code": "Un code est enregistré. Laisser vide pour le garder.",
+            "contrainte": "Aucun code sous contrainte enregistré. Facultatif. Arrête exactement comme le code normal et prévient en silence les autres personnes.",
             "arret_permis": "Sinon, cette personne peut seulement mettre en marche. Toujours désactivé sans code.",
             "notify": "Par exemple notify.mobile_app_telephone.",
             "telephone": "Numéro français ou international, enregistré au format 0033….",

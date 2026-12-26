@@ -135,7 +135,7 @@ Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 
 |---|---|
 | Nom | Titre de la sous-entrée, auteur affiché des commandes. |
 | Code | 4 à 12 chiffres. **Vide : contact à prévenir, sans droit de commande** (il peut entrer dans la cascade d'alertes). Jamais ré-affiché ; à la modification, la fiche dit seulement si un code est enregistré, et un champ vide le garde. |
-| Code sous contrainte | Facultatif, doit différer du code. Voir [Code sous contrainte](#code-sous-contrainte). Case « Supprimer le code sous contrainte » à la modification : la fin de la modification le confirme, mais la fiche ne dit jamais si un tel code existe. |
+| Code sous contrainte | Facultatif, doit différer du code. Voir [Code sous contrainte](#code-sous-contrainte). Case « Supprimer le code sous contrainte » à la modification : elle n'apparaît que si un tel code est enregistré. La fiche dit s'il y en a un, sans jamais le montrer. |
 | Peut arrêter l'alarme | Sinon la personne peut seulement mettre en marche. Demande un code : sans lui, la case est ignorée à l'ajout et refusée à la modification. |
 | Personne liée | Entité `person.*` : sert à la mise en marche automatique (départ de tous, heure de nuit). |
 | Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
@@ -562,6 +562,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 - **Un seul appel à la fois** (ligne OVH Découverte) : un appel entrant pendant un appel d'alerte trouve la ligne occupée, et les appels d'alerte attendent la fin d'un appel entrant.
 - Le menu entrant est en **lecture seule** : pas de marche, d'arrêt ni d'acquittement par téléphone avant le lot 3.
 - Les **notifications critiques** ne sonnent en mode silencieux que si l'iPhone l'autorise pour l'application Companion.
+- **Fiche d'une personne** : elle dit à un administrateur si un code sous contrainte est enregistré (jamais lequel). Sous la menace, évitez de l'ouvrir.
 - **Contrainte** : invisible dans l'intégration, mais pas dans la trace technique des appels `notify` de Home Assistant (voir [Contrainte et invisibilité](#contrainte-et-invisibilité)).
 - **ZHA marque un appareil sur pile injoignable après environ 2 heures** de silence. Un capteur Zigbee sur pile qui s'endort ne devient donc `unavailable` qu'après ce délai, et le délai de surveillance de l'intégration (15 min par défaut) s'y ajoute : un capteur mort peut rester non signalé plus de 2 heures.
 - Les touches **panique, urgence et incendie** d'un **clavier** sont attendues en `zha_event`, que ZHA 2.5 ne publie plus pour elles : la panique au clavier n'atteint pas la centrale avec cette version (celle d'une télécommande, si).

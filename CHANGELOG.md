@@ -6,6 +6,10 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+### Modifié
+
+- **La fiche d'une personne dit si un code sous contrainte est enregistré**, et la case « Supprimer le code sous contrainte » n'apparaît que s'il y en a un. La case toujours présente laissait croire que la suppression avait échoué. En contrepartie, un administrateur qui ouvre la fiche sait maintenant si ce code existe ; le code lui-même n'est jamais montré.
+
 ## [0.2.9] — 2026-12-26
 
 La suppression du code sous contrainte est confirmée. Les SMS OVH passent en 0.2.10.

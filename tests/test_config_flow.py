@@ -550,7 +550,7 @@ async def test_personne_fiche_dit_si_un_code_existe(hass, entree):
     await _sous_entree(hass, entree, "personne", {"nom": "B"})
     a, b = _sous_entrees(entree, "personne")
     formulaire, _ = await _reconfigurer(hass, entree, a, {"nom": "A"})
-    assert formulaire["step_id"] == "reconfigure"
+    assert formulaire["step_id"] == "reconfigure_sans_contrainte"
     formulaire, result = await _reconfigurer(hass, entree, b, {"nom": "B", "code": CODE_B})
     assert formulaire["step_id"] == "reconfigure_sans_code"
     # Sans code, il n'y a pas de code sous contrainte à supprimer.
@@ -560,38 +560,52 @@ async def test_personne_fiche_dit_si_un_code_existe(hass, entree):
     assert verifier(CODE_B, b.data["code"])
     # Le code donné, la fiche le dit à l'ouverture suivante.
     formulaire, _ = await _reconfigurer(hass, entree, b, {"nom": "B"})
-    assert formulaire["step_id"] == "reconfigure"
+    assert formulaire["step_id"] == "reconfigure_sans_contrainte"
 
 
-async def test_personne_fiche_ne_dit_rien_du_code_sous_contrainte(hass, entree):
-    """Même page avec ou sans code sous contrainte : son existence reste cachée."""
-    import probatio
-    from homeassistant.helpers import config_validation as cv
-
+async def test_personne_fiche_dit_si_un_code_sous_contrainte_existe(hass, entree):
+    """Page à part sans code sous contrainte, et case de suppression absente."""
     entree.add_to_hass(hass)
     await _sous_entree(hass, entree, "personne", {"nom": "A", "code": CODE_A})
     (a,) = _sous_entrees(entree, "personne")
-    sans, result = await _reconfigurer(
+    formulaire, result = await _reconfigurer(
         hass, entree, a, {"nom": "A", "contrainte": CONTRAINTE_A}
     )
+    assert formulaire["step_id"] == "reconfigure_sans_contrainte"
+    assert "supprimer_contrainte" not in _marqueurs(formulaire["data_schema"])
     assert result["reason"] == "reconfigure_successful"
     a = entree.subentries[a.subentry_id]
-    assert a.data["contrainte"]
-    avec, _ = await _reconfigurer(hass, entree, a, {"nom": "A"})
+    assert verifier(CONTRAINTE_A, a.data["contrainte"])
+    assert verifier(CODE_A, a.data["code"])
+    # Le code sous contrainte donné, la fiche le dit et propose de le supprimer.
+    formulaire, result = await _reconfigurer(
+        hass, entree, a, {"nom": "A", "supprimer_contrainte": True}
+    )
+    assert formulaire["step_id"] == "reconfigure"
+    assert "supprimer_contrainte" in _marqueurs(formulaire["data_schema"])
+    assert result["reason"] == "contrainte_supprimee"
+    # Supprimé, la fiche le dit et la case disparaît.
+    a = entree.subentries[a.subentry_id]
+    formulaire, result = await _reconfigurer(hass, entree, a, {"nom": "A"})
+    assert formulaire["step_id"] == "reconfigure_sans_contrainte"
+    assert "supprimer_contrainte" not in _marqueurs(formulaire["data_schema"])
+    assert result["reason"] == "reconfigure_successful"
 
-    def visible(formulaire):
-        champs = probatio.to_field_list(
-            formulaire["data_schema"], custom_serializer=cv.custom_serializer
-        )
-        return formulaire["step_id"], formulaire["description_placeholders"], champs
 
-    assert visible(sans) == visible(avec)
+async def test_personne_sans_contrainte_erreur_reaffichee(hass, entree):
+    """Une erreur garde la même page, sans renvoyer le code saisi."""
+    entree.add_to_hass(hass)
+    await _sous_entree(hass, entree, "personne", {"nom": "A", "code": CODE_A})
+    (a,) = _sous_entrees(entree, "personne")
+    _, result = await _reconfigurer(hass, entree, a, {"nom": "A", "contrainte": CODE_A})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_sans_contrainte"
+    assert result["errors"] == {"contrainte": "contrainte_egale_code"}
+    assert CODE_A not in json.dumps(result, default=str)
 
 
 async def test_personne_suppression_contrainte_confirmee(hass, entree):
-    """La fin de la modification dit qu'il n'y a plus de code sous contrainte.
-
-    Même message s'il n'y en avait pas : il ne révèle rien du passé."""
+    """La fin de la modification dit qu'il n'y a plus de code sous contrainte."""
     entree.add_to_hass(hass)
     await _sous_entree(
         hass, entree, "personne", {"nom": "A", "code": CODE_A, "contrainte": CONTRAINTE_A}
@@ -604,9 +618,6 @@ async def test_personne_suppression_contrainte_confirmee(hass, entree):
     a = entree.subentries[a.subentry_id]
     assert a.data["contrainte"] is None
     assert verifier(CODE_A, a.data["code"])
-    _, seconde = await _reconfigurer(hass, entree, a, saisie)
-    assert seconde["type"] is FlowResultType.ABORT
-    assert seconde["reason"] == "contrainte_supprimee"
     # Sans la case, message habituel.
     _, result = await _reconfigurer(hass, entree, a, {"nom": "A"})
     assert result["reason"] == "reconfigure_successful"
@@ -650,8 +661,13 @@ def test_textes_suppression_contrainte():
         ]["personne"]
         assert texte in personne["abort"]["contrainte_supprimee"], fichier
         assert personne["error"]["contrainte_et_suppression"], fichier
-        aide = personne["step"]["reconfigure"]["data_description"]
-        assert aide["supprimer_contrainte"], fichier
+        etapes = personne["step"]
+        avec, sans = etapes["reconfigure"], etapes["reconfigure_sans_contrainte"]
+        assert sans["title"] == avec["title"], fichier
+        assert set(avec["data"]) - set(sans["data"]) == {"supprimer_contrainte"}, fichier
+        aides = [page["data_description"]["contrainte"] for page in (avec, sans)]
+        assert aides[0] != aides[1], fichier
+        assert sans["data_description"]["code"] == avec["data_description"]["code"]
 
 
 async def test_personne_droit_d_arret_refuse_sans_code(hass, entree):
