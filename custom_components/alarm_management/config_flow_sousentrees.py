@@ -191,16 +191,28 @@ class PersonneFlow(ConfigSubentryFlow):
         existante = self._get_reconfigure_subentry()
         if existante.data[CONF_CODE] is None:
             return await self.async_step_reconfigure_sans_code(user_input)
+        if existante.data[CONF_CONTRAINTE] is None:
+            return await self.async_step_reconfigure_sans_contrainte(user_input)
         return await self._etape("reconfigure", user_input, existante)
 
     async def async_step_reconfigure_sans_code(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Modification d'une personne sans code : page à part, dont les textes
-        le disent. Rien de tel pour le code sous contrainte : la fiche en
-        révélerait l'existence à qui force à l'ouvrir."""
+        le disent."""
         return await self._etape(
             "reconfigure_sans_code", user_input, self._get_reconfigure_subentry()
+        )
+
+    async def async_step_reconfigure_sans_contrainte(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Modification d'une personne avec un code, sans code sous contrainte.
+
+        La fiche dit donc si un code sous contrainte existe, à qui peut l'ouvrir
+        (administrateur) : choix de l'utilisateur, la clarté avant le secret."""
+        return await self._etape(
+            "reconfigure_sans_contrainte", user_input, self._get_reconfigure_subentry()
         )
 
     async def _etape(
@@ -220,9 +232,6 @@ class PersonneFlow(ConfigSubentryFlow):
                     self._get_entry(), existante, title=titre, data=donnees
                 )
                 if saisie.get(CHAMP_SUPPRIMER_CONTRAINTE):
-                    # La fiche garde ensuite le même aspect : sans ce message, la
-                    # suppression semble sans effet. Même message s'il n'y avait
-                    # rien à supprimer, pour ne pas le révéler.
                     return self.async_abort(reason="contrainte_supprimee")
                 return fin
             # Jamais de code renvoyé dans le formulaire réaffiché.
@@ -245,7 +254,7 @@ class PersonneFlow(ConfigSubentryFlow):
         schema = self.add_suggested_values_to_schema(
             self._schema(
                 contrainte_supprimable=existante is not None
-                and existante.data[CONF_CODE] is not None,
+                and existante.data[CONF_CONTRAINTE] is not None,
                 arret_permis=existante.data[CONF_ARRET_PERMIS] if existante else True,
             ),
             suggestions,

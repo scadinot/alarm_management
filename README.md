@@ -6,7 +6,7 @@
 
 Intégration personnalisée Home Assistant (HACS) qui fait de Home Assistant la **centrale d'alarme** de la maison : modes **Absent**, **Nuit** et **Vacances**, délais de sortie et d'entrée, capteurs typés (ouvertures, mouvement, sabotage, fumée, fuite), codes par personne avec code sous contrainte, clavier et télécommandes Zigbee, sirène, journal et panneau latéral. L'état de l'alarme survit aux redémarrages.
 
-> **Version 0.2.9 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.10**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
+> **Version 0.2.10 : lot 2, les alertes, avec les réglages en menu et l'éditeur du message d'informations.** L'alarme **prévient les personnes** (notification iPhone critique, appel vocal, cascade de contacts), **sait qu'elles ont bien reçu l'alerte** (acquittement par la touche 1 ou le bouton de la notification, jamais par un simple décroché) et **surveille sa propre chaîne d'alerte** (app ha-sip-ng, ligne SIP). Elle reprend aussi le webhook de ha-sip-ng et le menu vocal sur appel entrant, en lecture seule. **Les SMS OVH arrivent en 0.2.11**, la marche et l'arrêt par téléphone au lot 3, les compléments (caméras, éclairage, volets, annonces, carillon) au lot 4 : voir la [feuille de route](ROADMAP.md). **La mise en service demande un ordre précis** : lisez [Mise en service de la 0.2.0](#mise-en-service-de-la-020) avant de mettre à jour. N'abandonnez pas une centrale existante avant d'avoir fini le [rodage](#mode-rodage).
 
 ## Table des matières
 
@@ -135,13 +135,13 @@ Page **Alertes et téléphone** : le délai avant le premier appel va de 0 à 3 
 |---|---|
 | Nom | Titre de la sous-entrée, auteur affiché des commandes. |
 | Code | 4 à 12 chiffres. **Vide : contact à prévenir, sans droit de commande** (il peut entrer dans la cascade d'alertes). Jamais ré-affiché ; à la modification, la fiche dit seulement si un code est enregistré, et un champ vide le garde. |
-| Code sous contrainte | Facultatif, doit différer du code. Voir [Code sous contrainte](#code-sous-contrainte). Case « Supprimer le code sous contrainte » à la modification : la fin de la modification le confirme, mais la fiche ne dit jamais si un tel code existe. |
+| Code sous contrainte | Facultatif, doit différer du code. Voir [Code sous contrainte](#code-sous-contrainte). Case « Supprimer le code sous contrainte » à la modification : elle n'apparaît que si un tel code est enregistré. La fiche dit s'il y en a un, sans jamais le montrer. |
 | Peut arrêter l'alarme | Sinon la personne peut seulement mettre en marche. Demande un code : sans lui, la case est ignorée à l'ajout et refusée à la modification. |
 | Personne liée | Entité `person.*` : sert à la mise en marche automatique (départ de tous, heure de nuit). |
 | Service de notification | Par exemple `notify.mobile_app_telephone` : reçoit les propositions de mise en marche et les alertes. |
 | Numéro de téléphone | Enregistré au format `0033…` : numéro appelé par les alertes vocales, et numéro reconnu à l'appel entrant. |
 | Rang dans la cascade d'appels | **0 = hors cascade** (défaut : une personne n'entre dans la cascade que si on l'y met) ; 1 est prévenu en premier. Plusieurs personnes au même rang sont prévenues ensemble. |
-| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.10. |
+| Canaux d'alerte | **Notification** et/ou **Appel** (les deux par défaut). Le canal SMS viendra en 0.2.11. |
 
 Deux personnes ne peuvent pas avoir le même code, ni un code égal au code maître d'un clavier.
 
@@ -210,7 +210,7 @@ Sans panneau ZHA ou sans code maître, le clavier commande l'alarme mais ne reç
 
 ## Alertes
 
-Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.10** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
+Jusqu'à la 0.1.1, un déclenchement, une panique, une contrainte ou un défaut ne laissaient qu'une ligne au journal et un événement. Depuis la 0.2.0, ils ouvrent une **alerte** qui prévient les personnes. **Les SMS OVH (envoi, acquittement par réponse, crédit restant) arrivent en 0.2.11** : en attendant, le [service de secours](#service-de-secours) envoie une copie texte des alertes graves.
 
 ### Catégories
 
@@ -273,7 +273,7 @@ Si le code sous contrainte est saisi alors qu'une alerte est déjà ouverte (un 
 
 ### Service de secours
 
-Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.10.
+Un service `notify.*` au choix (facultatif, de préférence un canal indépendant des notifications iPhone). À l'ouverture d'une alerte de cascade (sauf contrainte), et pour les défauts et les alertes de chaîne, une **copie texte** y part aussitôt. Il tient la place des SMS en attendant la 0.2.11.
 
 ### Surveillance de la chaîne
 
@@ -558,10 +558,11 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Limites connues
 
-- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.10 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
+- **Pas encore de SMS** : les SMS OVH (et leur crédit, et l'acquittement par réponse) arrivent en 0.2.11 ; le service de secours est un pis-aller. Le **carillon** (notification à l'ouverture d'une porte, alarme arrêtée) vient au lot 4.
 - **Un seul appel à la fois** (ligne OVH Découverte) : un appel entrant pendant un appel d'alerte trouve la ligne occupée, et les appels d'alerte attendent la fin d'un appel entrant.
 - Le menu entrant est en **lecture seule** : pas de marche, d'arrêt ni d'acquittement par téléphone avant le lot 3.
 - Les **notifications critiques** ne sonnent en mode silencieux que si l'iPhone l'autorise pour l'application Companion.
+- **Fiche d'une personne** : elle dit à un administrateur si un code sous contrainte est enregistré (jamais lequel). Sous la menace, évitez de l'ouvrir.
 - **Contrainte** : invisible dans l'intégration, mais pas dans la trace technique des appels `notify` de Home Assistant (voir [Contrainte et invisibilité](#contrainte-et-invisibilité)).
 - **ZHA marque un appareil sur pile injoignable après environ 2 heures** de silence. Un capteur Zigbee sur pile qui s'endort ne devient donc `unavailable` qu'après ce délai, et le délai de surveillance de l'intégration (15 min par défaut) s'y ajoute : un capteur mort peut rester non signalé plus de 2 heures.
 - Les touches **panique, urgence et incendie** d'un **clavier** sont attendues en `zha_event`, que ZHA 2.5 ne publie plus pour elles : la panique au clavier n'atteint pas la centrale avec cette version (celle d'une télécommande, si).
@@ -593,7 +594,7 @@ Ni la configuration, ni le journal, ni les événements propres de l'intégratio
 
 ## Feuille de route
 
-Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.10), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
+Voir [ROADMAP.md](ROADMAP.md) : SMS OVH (0.2.11), téléphone entrant complet (lot 3), compléments dont le carillon (lot 4).
 
 ## Changelog
 

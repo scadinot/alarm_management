@@ -172,8 +172,31 @@
           },
           "data_description": {
             "code": "A code is stored. Leave empty to keep it.",
-            "contrainte": "Leave empty to keep the current duress code.",
-            "supprimer_contrainte": "Tick to remove it. The form looks the same afterwards: it never says whether a duress code exists.",
+            "contrainte": "A duress code is stored. Leave empty to keep it.",
+            "supprimer_contrainte": "Tick to remove it.",
+            "arret_permis": "Otherwise this person can only arm. Always off without a code.",
+            "notify": "For example notify.mobile_app_phone.",
+            "telephone": "French or international number, stored as 0033….",
+            "rang": "0 = outside the cascade; otherwise 1 is called first.",
+            "canaux": "How this person is alerted."
+          }
+        },
+        "reconfigure_sans_contrainte": {
+          "title": "Person",
+          "data": {
+            "nom": "Name",
+            "code": "Code",
+            "contrainte": "Duress code",
+            "arret_permis": "May disarm",
+            "entite_personne": "Linked person",
+            "notify": "Notification service",
+            "telephone": "Phone number",
+            "rang": "Order in the call cascade",
+            "canaux": "Alert channels"
+          },
+          "data_description": {
+            "code": "A code is stored. Leave empty to keep it.",
+            "contrainte": "No duress code stored. Optional. Disarms exactly like the normal code and silently alerts the other people.",
             "arret_permis": "Otherwise this person can only arm. Always off without a code.",
             "notify": "For example notify.mobile_app_phone.",
             "telephone": "French or international number, stored as 0033….",
